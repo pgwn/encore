@@ -1,113 +1,66 @@
 # Encore
 
-A native macOS player for Stremio addons — built for an AIOStreams manifest — with an
-Apple TV-style interface and an mpv playback engine.
+A native macOS video player, written in Swift and SwiftUI around libmpv. It browses and
+plays from any [Stremio](https://www.stremio.com)-compatible addon you connect, and keeps
+your library, progress and languages in one place.
 
-## Build & run
+Encore doesn't host or supply any content, and comes with no addon.
+
+## Highlights
+
+- **Playback engine**: libmpv embedded in SwiftUI, with VideoToolbox hardware decoding,
+  HDR on displays that support it, and multichannel audio. Frames are drawn on their own
+  thread, so the interface stays responsive while a 4K file opens.
+- **Fast starts**: streams are checked ahead of time, and one that is broken or slow to
+  answer is passed over for the next.
+- **Resilient**: a dropped connection resumes from the same spot, waiting up to 5 minutes if
+  you're offline.
+- **Thumbnail scrubbing**: frame previews on the timeline, decoded directly with FFmpeg.
+- **Safe updates**: new versions install from GitHub releases after a SHA-256 and signature
+  check, and the old copy is put back if the new one won't open.
+- **No dependencies beyond mpv and FFmpeg**, and no Xcode project: one script builds it.
+
+## Features
+
+- **Home**: a featured carousel, Continue Watching, and each of your addon's catalogs as a
+  row. Reorder or hide rows in Settings.
+- **Title pages**: artwork, seasons and episodes with watched progress, trailers, related
+  titles, and clickable cast and crew (from Wikidata and AniList).
+- **Search**: movies, shows and anime, as you type.
+- **Player**: audio and subtitle tracks, offsets, speed, source switching, resume, Up Next,
+  skip intro/recap/credits, and an info panel showing what is really being decoded.
+- **Languages**: audio starts in the title's original language, and a language you pick is
+  remembered for that movie or show.
+- **Library**: My List, history, ratings, watch-time stats, a calendar of upcoming episodes,
+  and recommendations based on what you've watched.
+- **Sync** (optional): watch progress with Simkl, or with an addon's Jellyfin-compatible
+  profile.
+
+Keyboard shortcuts in the player: Space/K play-pause · ←/→ skip (Shift = 1 min) · ↑/↓ volume ·
+F full screen · M mute · I info · N next episode · Esc exit full screen / close.
+
+## Install
+
+Download `Encore.zip` from [Releases](https://github.com/pgwn/encore/releases). It needs an
+Apple Silicon Mac on macOS 27 or later.
+
+The app is signed ad hoc, so macOS blocks the first launch: open it once, then go to System
+Settings → Privacy & Security → "Open Anyway". On first launch, paste your addon's manifest
+URL (`https://…/manifest.json`).
+
+## Build
 
 Requirements: Apple Silicon Mac, Command Line Tools, and `brew install mpv`.
 
 ```sh
 ./scripts/build.sh          # release build → build/Encore.app
 ./scripts/build.sh debug    # unoptimized, with symbols
+./scripts/package.sh        # self-contained build/Encore.zip, with libmpv and its libraries
 open build/Encore.app
 ```
 
-Build output lives in `build.nosync/` (iCloud Drive skips `.nosync` folders; it was making
-"Encore 2.app" copies), with `build` as a link to it.
-
-## Sharing
-
-```sh
-./scripts/package.sh        # → build/Encore.zip (~28 MB)
-```
-
-This copies libmpv and its ~50 Homebrew libraries into the app and re-signs it, so the
-recipient doesn't need Homebrew. They do need an **Apple Silicon Mac on macOS 27 or later**
-(Homebrew built those libraries for this macOS). The app is signed only ad hoc, so the first
-launch is blocked: they open it once, then go to System Settings → Privacy & Security →
-"Open Anyway" (or run `xattr -dr com.apple.quarantine /Applications/Encore.app`). Opened
-from anywhere but the Applications folder, a shared copy offers to move itself there and
-reopen, the first three times. (Builds from this folder don't ask.) They
-paste their own manifest URL on the welcome screen; yours stays in your settings.
-
-On first launch, paste your AIOStreams manifest URL (`https://…/manifest.json`; a
-`stremio://` link works too). It can be changed later in Settings.
-
-The build calls `swiftc` directly instead of SwiftPM. The SwiftPM bundled with these
-Command Line Tools can't link package manifests, and the macOS 27 SDK's SwiftUI macros
-need a plugin that only ships with Xcode, so the build targets the macOS 26 SDK. With Xcode
-installed, either workaround can be dropped.
-
-## What it does
-
-- **Home**: hero carousel (logo, rating, cast), Continue Watching, and every catalog in
-  your manifest as a row. There is no library cap. Reorder or hide rows in Settings.
-- **Detail pages**: backdrop, logo, metadata, trailer (YouTube), seasons and episodes with
-  watched progress (specials/OVAs in their own tab), clickable cast and crew, related titles,
-  and an About section (rating, status, language, country, directors, writers, IMDb/MAL links).
-- **People**: click any cast member, director or writer for their movies and shows
-  (Wikidata) and, for voice actors, their anime roles with character names (AniList).
-- **Related**: anime sequels/prequels and recommendations (AniList); for movies and shows,
-  franchise entries and more from the director/creator (Wikidata).
-- **Play** walks the addon's streams in AIOStreams' order and **checks each before playing**:
-  it follows the debrid redirect and skips anything that lands on an AIOStreams/Torrentio
-  error video (download failed, not cached, no matching file, limits…), an HTTP error, or a
-  web page. It also ranks down files that belong to a different season or entry (e.g. "Kaguya
-  2 - 01" or a sequel movie numbered S01E01 when you asked for season 1), OVAs/specials, and
-  Dolby Vision-only releases, and re-checks the file a season pack actually opened.
-  (The ranking is `Sources/Encore/Addon/StreamRanking.swift`.)
-  A panel at the bottom shows progress ("Checking stream 2 of 8…"), can cancel,
-  and explains failures. Right-click an episode or use **Streams** to choose one yourself.
-- **Search** uses IMDb's suggestion API (movies, shows) and AniList (anime, opened by MAL
-  id), both free and keyless, so results come back in well under a second. Your addon's own
-  catalogs can still be searched from the results page.
-- **Player** (libmpv): MKV/HEVC/AV1/etc. with VideoToolbox hardware decoding; audio and
-  subtitle track menus, including subtitles from your addon; audio/subtitle offset;
-  speed; source switching; an info panel showing the real decoder and audio output path;
-  resume; Up Next and auto-advance (keeping the same release group); keyboard control.
-- **Skip Intro / Recap / Credits**: from the file's chapters when it has them, otherwise
-  IntroDB (shows, movies) or AniSkip (anime, via ARM id mapping). Optional auto-skip.
-- **Scrubbing thumbnails**: hover the timeline for a frame preview, decoded straight from
-  the stream with FFmpeg (one keyframe per spot; a click lands on the frame shown). The
-  preview connection is dropped when idle. Can be turned off in Settings.
-- **Languages**: audio defaults to the title's original language (from Wikidata; Japanese
-  for anime) with English subtitles, preferring full-dialogue tracks over "Signs & Songs".
-- **Audio**: multichannel PCM up to 7.1 (follows the output device by default, or force
-  5.1/7.1), optional passthrough (AC3/E-AC3/DTS/TrueHD) and exclusive device mode.
-  macOS can't usually bitstream TrueHD/DTS-HD MA; they play as lossless multichannel PCM.
-- **Library**: My List, Continue Watching (including new episodes of shows you're caught
-  up on), history, ratings, dropped shows, and watch-time stats.
-- **Upcoming** and **Recommended for You**: the next unaired episode of shows you follow,
-  and titles related to what you've watched and rated (AniList, Wikidata).
-- **Sync**: watch progress shared with AIOStreams' built-in Jellyfin profile (so apps like
-  Odin pick up where Encore left off, and the other way round) and with Simkl. Both are
-  off until you sign in under Settings.
-- **Downloads**: right-click a stream to save it to `~/Downloads`; it's checked first, like
-  before playing. Shows speed and time left, and picks up after a dropped connection.
-- **Bad connections**: a dropped stream reconnects and carries on from the same spot,
-  waiting up to 5 minutes if you're offline, and moves to another source if that one's dead.
-  A slow connection just keeps buffering, and previews stop downloading until there's room.
-- **Updates**: Encore checks GitHub releases on launch (and from Encore ▸ Check for
-  Updates…), downloads the new version, checks it against the release's SHA-256 and its
-  signature, swaps itself and relaunches. If the new copy won't open, the old one is put back.
-
-Keyboard shortcuts in the player: Space/K play-pause · ←/→ skip (Shift = 1 min) · ↑/↓ volume ·
-F full screen · M mute · I info · N next episode · Esc exit full screen / close.
-
-## Your data
-
-Everything is in `~/Library/Application Support/Encore/`:
-
-- `library.json`: progress, My List, remembered streams and languages.
-- `stats.json`: history, ratings, dropped shows, watch time.
-- `credentials.json`: sync tokens and the saved AIOStreams password, readable only by your
-  account (not the Keychain: an ad hoc signed app looks like a new app to the Keychain
-  after every update, which then asks for permission again).
-
-If one of the first two can't be read, or has entries that can't, Encore copies it to
-`<name>.unreadable-<date>.json` before saving anything, and loads whatever entries are
-intact. Progress is also saved when you quit with something playing.
+The scripts call `swiftc` directly and target the macOS 26 SDK, so Xcode isn't needed.
+Build output lives in `build.nosync/`, with `build` as a link to it.
 
 ## Testing
 
@@ -115,15 +68,22 @@ intact. Progress is also saved when you quit with something playing.
 ./scripts/test.sh
 ```
 
-builds every source file except the app's entry point together with `Tests/main.swift` and
-runs it: stream ranking, reading season/episode out of file names, error-clip detection,
-the on-disk stores (write order, damaged files), and the updater's version and checksum
-logic. No network, and the stores are pointed at a temporary folder.
+Covers stream ranking, reading season and episode numbers out of file names, language
+selection, the on-disk stores (write order, damaged files), and the updater's version and
+checksum logic. It uses no network, and the stores are pointed at a temporary folder.
 
-For the app itself:
+`scripts/test-addon.py <media dir>` runs a local addon that answers every request with
+`test.mkv` from that folder. The app also has test hooks that only activate through
+environment variables (see `Sources/Encore/DebugHooks.swift`).
 
-`scripts/test-addon.py <media dir>` runs a local addon on `127.0.0.1:8765`. It proxies
-Cinemeta's catalogs and metadata and answers every stream request with `test.mkv` from that
-directory. The app also has test hooks that only activate through environment variables
-(see `Sources/Encore/DebugHooks.swift`): window snapshots, jumping straight to a route,
-and logging player state.
+## Your data
+
+Everything stays on your Mac, in `~/Library/Application Support/Encore/`, unless you turn on
+sync:
+
+- `library.json`: progress, My List, remembered streams and languages.
+- `stats.json`: history, ratings, dropped shows, watch time.
+- `credentials.json`: sync sign-ins, readable only by your account.
+
+A library or stats file that can't be read is copied aside before anything is saved, and
+whatever is intact is loaded.

@@ -78,8 +78,9 @@ environment variables (see `Sources/Encore/DebugHooks.swift`).
 
 ## Your data
 
-Everything stays on your Mac, in `~/Library/Application Support/Encore/`, unless you turn on
-sync:
+Your library and history are stored on your Mac, in `~/Library/Application Support/Encore/`,
+and only shared if you turn on sync. (Details about titles are looked up online, from your
+addon, IMDb, Wikidata and AniList among others.)
 
 - `library.json`: progress, My List, remembered streams and languages.
 - `stats.json`: history, ratings, dropped shows, watch time.

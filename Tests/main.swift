@@ -1,6 +1,7 @@
 // Checks for Encore's pure logic and its on-disk stores. Built and run by
 // scripts/test.sh: every source file except the app's entry point, plus this file.
 // Nothing here touches the network, the real library, or the user's settings.
+import CoreGraphics
 import Foundation
 
 var failures = 0
@@ -228,6 +229,39 @@ section("Anime backdrops") {
     expect(DiscoveryService.firstSeasonMAL([(23847, "TV", 2), (14813, "TV", 1)]) == 14813, "whatever the order")
     expect(DiscoveryService.firstSeasonMAL([(5114, nil, nil)]) == 5114, "no seasons marked: the entry there is")
     expect(DiscoveryService.firstSeasonMAL([]) == nil, "no entries: not anime")
+
+    func series(_ s: String) -> Int? { SharperBackdrop.tvdbSeries(in: URL(string: s)!) }
+    let tvdb = "https://artworks.thetvdb.com/banners/"
+    expectEqual(series(tvdb + "v4/series/429934/backgrounds/67b07f4c7fcf9.jpg"), 429934, "a series backdrop on TheTVDB")
+    expectEqual(series(tvdb + "fanart/original/267435-7.jpg"), 267435, "an older one")
+    expectEqual(series(tvdb + "v4/series/429934/posters/1.jpg"), nil, "not a poster")
+    expectEqual(series(tvdb + "v4/episode/10212/screencap/1.jpg"), nil, "nor an episode's still")
+    expectEqual(series("https://images.metahub.space/background/medium/tt1/img"), nil, "nor another site's")
+    let page = "<a href=\"\(tvdb)v4/series/1/backgrounds/b.jpg\"><img src='\(tvdb)v4/series/1/backgrounds/a.jpg'>"
+        + "<img src=\"\(tvdb)v4/series/1/posters/p.jpg\"><img src=\"\(tvdb)v4/series/1/backgrounds/b.jpg\">"
+    expectEqual(SharperBackdrop.backdrops(inPage: page), ["b", "a"].map { "\(tvdb)v4/series/1/backgrounds/\($0).jpg" }, "a page's backdrops, once each, in order")
+
+    // The same blocky picture, drawn at full size and blown up from a sixth of it.
+    func blocks(_ w: Int, _ h: Int) -> CGImage {
+        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        let u = Double(w) / 48
+        for y in 0..<27 { for x in 0..<48 {
+            c.setFillColor(gray: Double((x * 7 + y * 13 + x * y) % 11) / 10, alpha: 1)
+            c.fill(CGRect(x: Double(x) * u, y: Double(y) * u, width: u, height: u))
+        } }
+        return c.makeImage()!
+    }
+    func enlarged(_ image: CGImage, _ w: Int, _ h: Int) -> CGImage {
+        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        c.interpolationQuality = .high
+        c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return c.makeImage()!
+    }
+    let crisp = blocks(1920, 1080)
+    expect(!SharperBackdrop.isSoft(crisp), "crisp edges: \(SharperBackdrop.fineness(crisp))")
+    let blown = enlarged(blocks(320, 180), 1920, 1080)
+    expect(SharperBackdrop.isSoft(blown) && !SharperBackdrop.isSharp(blown), "blown up: \(SharperBackdrop.fineness(blown))")
+    expect(SharperBackdrop.isSoft(blocks(1900, 400)), "a banner is too low to fill a page")
 }
 
 section("Hero blend") {

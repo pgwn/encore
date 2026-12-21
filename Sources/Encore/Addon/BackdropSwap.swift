@@ -37,10 +37,11 @@ actor BackdropSwap {
     }
 
     /// The URL to load in place of `url`: the anime entry's backdrop for an anime's
-    /// metahub one, otherwise `url` itself. Nil: an anime whose own backdrop couldn't be
+    /// metahub one, otherwise `url` itself (or a
+    /// sharper one, see SharperBackdrop). Nil: an anime whose own backdrop couldn't be
     /// had just now, so nothing is shown rather than metahub's.
     func source(for url: URL) async -> URL? {
-        guard let imdb = Self.imdbId(inMetahubBackdrop: url) else { return url }
+        guard let imdb = Self.imdbId(inMetahubBackdrop: url) else { return await SharperBackdrop.shared.source(for: url) }
         let swap: String?
         if let k = known[imdb] {
             swap = k
@@ -55,7 +56,9 @@ actor BackdropSwap {
         switch swap {
         case nil, "": return url                    // couldn't ask ARM, or not anime
         case Self.unavailable: return nil
-        case let s?: return URL(string: s) ?? url
+        case let s?:
+            guard let swapped = URL(string: s) else { return url }
+            return await SharperBackdrop.shared.source(for: swapped, imdb: imdb)
         }
     }
 

@@ -291,8 +291,8 @@ enum DiscoveryService {
     private struct ARMSeasonEntry: Decodable {
         var myanimelist: Int?
         var media: String?
-        var tvdbSeason: Int?
-        enum CodingKeys: String, CodingKey { case myanimelist, media, tvdbSeason = "thetvdb-season" }
+        var tvdb: Int?, tvdbSeason: Int?
+        enum CodingKeys: String, CodingKey { case myanimelist, media, tvdb = "thetvdb", tvdbSeason = "thetvdb-season" }
     }
     private struct ARMIds: Decodable { var imdb: String? }
 
@@ -316,6 +316,13 @@ enum DiscoveryService {
         guard let data = await armData(imdb: imdb),
               let entries = try? JSONDecoder().decode(LossyArray<ARMSeasonEntry>.self, from: data).items else { return nil }
         return AnimeEntry(mal: firstSeasonMAL(entries.map { ($0.myanimelist, $0.media, $0.tvdbSeason) }))
+    }
+
+    /// TheTVDB's id for an anime series; nil for films, whose entries can name a related series.
+    static func animeSeriesTVDB(imdb: String) async -> Int? {
+        guard let data = await armData(imdb: imdb),
+              let entries = try? JSONDecoder().decode(LossyArray<ARMSeasonEntry>.self, from: data).items else { return nil }
+        return entries.first { ($0.media ?? "TV") == "TV" && $0.tvdb != nil && ($0.tvdbSeason ?? 0) > 0 }?.tvdb
     }
 
     /// The first TV season's MyAnimeList id among ARM's entries, else the first one at all.

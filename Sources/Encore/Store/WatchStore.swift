@@ -55,6 +55,15 @@ struct StreamChoice: Codable, Hashable {
     func matches(_ s: StreamItem) -> Bool {
         (url != nil && s.url == url) || (filename != nil && s.filename == filename)
     }
+
+    /// The stream itself, as far as it's known, to play before the addon has listed it.
+    var stream: StreamItem? {
+        guard let url, let data = try? JSONEncoder().encode(["url": url]),
+              var item = try? JSONDecoder().decode(StreamItem.self, from: data) else { return nil }
+        item.filename = filename
+        item.bingeGroup = bingeGroup
+        return item
+    }
 }
 
 /// Audio and subtitle languages picked for a movie or show that differ from what Encore

@@ -404,6 +404,7 @@ final class AppState {
             // The show you were last watching is the likeliest thing to be played next.
             await pullSync()
             if let latest = watch.continueWatching.first { prewarm(latest) }
+            listContinueWatching()
         } catch {
             guard attempt == connectAttempt else { return }
             connection = .failed(error.localizedDescription)

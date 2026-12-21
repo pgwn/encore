@@ -231,6 +231,13 @@ struct PlayerView: View {
         .onChange(of: player.map(showingFrames) ?? false) { _, showing in
             if showing, !started { DispatchQueue.main.async { reveal() } }
         }
+        // Resumed on last time's stream before the list was in: now its full details are known,
+        // and whether it's the right season's file.
+        .onChange(of: request.alternatives) { _, all in
+            guard stream.name == nil, stream.url == request.stream.url else { return }
+            if let known = all.first(where: { $0.url == stream.url }) { stream = known }
+            once.wrongFile = false
+        }
         // A stream that stops or won't play is marked in the stream pickers.
         .onChange(of: player?.problem) { _, problem in
             guard let problem, problem.blamesStream else { return }
@@ -315,11 +322,11 @@ struct PlayerView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewWidth = $0.width; viewHeight = $0.height; placeSubtitles() }
     }
 
-    /// Playing (the position has moved on since the file opened), or paused with the file
+    /// The first picture is ready, or playing (the position has moved on since the file opened), or paused with the file
     /// ready: either way there's a picture, so the start cover can go.
     func showingFrames(_ p: MPVController) -> Bool {
         guard !holdingForLanguage, p.fileLoaded, !p.buffering, !p.seeking, let from = openedAt else { return false }
-        return p.position > from + 0.15 || p.paused
+        return p.pictureReady || p.position > from + 0.15 || p.paused
     }
 
     /// Playback has started: the window takes the video's shape as the start cover fades, so

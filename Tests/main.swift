@@ -217,6 +217,14 @@ section("Up Next words") {
     expectEqual(PlayerView.upNextLift(height: 240), 40, "never at the very edge")
 }
 
+section("Last time's stream") {
+    let choice = StreamChoice(videoId: "tt1:1:2", url: "https://example.com/a b?x=1&y=\"2\"", filename: "Show.S01E02.mkv", bingeGroup: "g")
+    expectEqual(choice.stream?.url, choice.url, "its link, as it was")
+    expectEqual(choice.stream?.bingeGroup, "g", "and its release group")
+    expect(choice.stream.map(choice.matches) == true, "it's the one the list would put first")
+    expect(StreamChoice(videoId: "tt1", url: nil, filename: "a.mkv", bingeGroup: nil).stream == nil, "no link, nothing to play")
+}
+
 section("Anime backdrops") {
     func id(_ s: String) -> String? { BackdropSwap.imdbId(inMetahubBackdrop: URL(string: s)!) }
     expect(id("https://images.metahub.space/background/medium/tt2703720/img") == "tt2703720", "metahub backdrop: its IMDb id")

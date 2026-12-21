@@ -122,6 +122,8 @@ final class MPVController {
     /// vo=libmpv drops the video track if a file starts before the render context
     /// exists, so loads wait for the layer to create it.
     @ObservationIgnored private var renderReady = false
+    /// The open file's first picture is ready to show.
+    private(set) var pictureReady = false
     @ObservationIgnored private var pendingLoad: (() -> Void)?
     /// What's known about the open file. Read on the event queue: while mpv is busy opening
     /// a file or starting the picture, each question waits for it, which froze the whole app
@@ -299,6 +301,7 @@ final class MPVController {
         if let audioLanguages { set("alang", audioLanguages) }
         loadCount += 1
         fileLoaded = false
+        pictureReady = false
         endedNaturally = false
         cutOffAt = nil
         stalledChecks = 0
@@ -748,6 +751,7 @@ final class MPVController {
         case endCheck(load: Int, ended: Bool, at: Double?, speed: Int)
         case fileLoaded
         case endFile(reason: mpv_end_file_reason, error: Int32)
+        case pictureReady
         case audioReconfig
         case levelRefused(UInt64)
         case missingFont(String)
@@ -780,6 +784,8 @@ final class MPVController {
             case MPV_EVENT_END_FILE:
                 let f = e.data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
                 change = .endFile(reason: f.reason, error: f.error)
+            case MPV_EVENT_PLAYBACK_RESTART:
+                change = .pictureReady
             case MPV_EVENT_AUDIO_RECONFIG:
                 change = .audioReconfig
             case MPV_EVENT_SET_PROPERTY_REPLY where e.error < 0 && e.reply_userdata != 0:
@@ -837,6 +843,7 @@ final class MPVController {
         case .flag("pause", let v): paused = v
         case .flag("paused-for-cache", let v): buffering = v
         case .flag("seeking", let v): seeking = v
+        case .pictureReady: pictureReady = true
         // A new audio output starts at full volume.
         case .audioReconfig: applyLevel()
         case .levelRefused(let request): levelFallback(request: request)

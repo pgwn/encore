@@ -43,6 +43,54 @@ extension AppState {
         playStatus = nil
     }
 
+    @MainActor private final class Race { var listed = false, checked: URL?, over = false }
+
+    /// Resuming: Play picks the stream this video last played on, so that one is checked
+    /// while the list is still on its way. True if it's playing; the list then only fills in
+    /// the Source menu. If the list is in first, or the old link is dead, false.
+    private func playLastStream(meta: Meta, video: Video?, list: Task<PreparedStreams, Error>, comingUp: Bool) async -> Bool {
+        guard let choice = watch.streamChoice(for: meta.id), choice.videoId == video?.id ?? meta.id,
+              let last = choice.stream, streamFailure(last) == nil else { return false }
+        let race = Race()
+        Task { _ = await list.result; race.listed = true }
+        try? await Task.sleep(for: .milliseconds(15)) // fetched ahead of time: nothing to gain
+        guard !race.listed, !Task.isCancelled else { return false }
+        // Not `check`: a link from last time that has expired doesn't count against the stream.
+        let probe = Task {
+            if case .playable(let url) = await StreamProbe.check(last) { race.checked = url }
+            race.over = true
+        }
+        defer { probe.cancel() }
+        while !race.listed, !race.over, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(15)) }
+        guard let url = race.checked, !Task.isCancelled else { return false }
+        if let key = last.url { probed[key] = (url, Date()) }
+        playStatus = nil
+        play(meta: meta, video: video, stream: last, url: url, alternatives: [last])
+        playback?.comingUp = comingUp
+        let id = playback?.id
+        Task {
+            guard let found = try? await list.value, playback?.id == id else { return }
+            playback?.matcher = found.matcher
+            playback?.alternatives = order(found.streams, matcher: found.matcher, meta: meta, video: video, preferBingeGroup: nil)
+        }
+        return true
+    }
+
+    /// At launch: the stream lists of the first few in Continue Watching, one after another
+    /// (the one last watched is prewarmed already).
+    func listContinueWatching() {
+        let latest = watch.continueWatching.first?.videoId
+        let entries = continueRow.filter { $0.videoId != latest }.prefix(3)
+        Task {
+            for entry in entries {
+                guard playback == nil, let meta = await fullMeta(type: entry.title.type, id: entry.title.id) else { continue }
+                let video = meta.videos.first { $0.id == entry.videoId }
+                if meta.isSeriesLike, video == nil { continue }
+                _ = try? await preparedStreams(meta: meta, video: video).value
+            }
+        }
+    }
+
     /// How long Play waits for the best stream alone before the next one may go first.
     static let streamPatience: Double = 3
 
@@ -51,9 +99,12 @@ extension AppState {
         var status = PlayStatus(meta: meta, video: video, message: "Finding streams…", comingUp: comingUp)
         playStatus = status
         lookUpLanguage(for: meta)
+        let list = preparedStreams(meta: meta, video: video)
+        if preferBingeGroup == nil, await playLastStream(meta: meta, video: video, list: list, comingUp: comingUp) { return }
+        guard !Task.isCancelled else { return }
         let found: PreparedStreams
         do {
-            found = try await preparedStreams(meta: meta, video: video).value
+            found = try await list.value
         } catch {
             guard !Task.isCancelled else { return }
             status.phase = .failed

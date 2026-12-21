@@ -729,5 +729,67 @@ section("DiskStore") {
 
 MainActor.assumeIsolated { watchStoreChecks() }
 
+// MARK: Anime posters
+
+func animePosterChecks() {
+    let old = "https://media.kitsu.app/anime/poster_images/176/medium.jpg"
+    expectEqual(AnimePosters.kitsuId(old), 176, "an older Kitsu poster")
+    expectEqual(AnimePosters.kitsuId("https://media.kitsu.app/anime/48323/poster_image/medium-ab12.jpeg"), 48323, "a newer one")
+    for other in ["https://media.kitsu.app/anime/cover_images/176/large.jpg", "https://media.kitsu.app/anime/48323/cover_image/large-1.jpeg",
+                  "https://media.kitsu.app/manga/poster_images/5/medium.jpg", "https://images.metahub.space/poster/medium/tt1/img",
+                  "https://example.com/kitsu/anime/poster_images/1/a.jpg", ""] {
+        expectEqual(AnimePosters.kitsuId(other), nil, "left alone: \(other)")
+    }
+    let sharp = "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx199-a.jpg"
+    expectEqual(AnimePosters.sharpCover(sharp), sharp, "a full-size cover")
+    expectEqual(AnimePosters.sharpCover("https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/b1-a.jpg"), nil, "a small one")
+
+    let suite = "encore-tests-\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    final class Asked: @unchecked Sendable { var batches: [[Int]] = []; var fails = false }
+    let asked = Asked(), done = DispatchSemaphore(value: 0)
+    func poster(_ id: Int) -> String { "https://media.kitsu.app/anime/poster_images/\(id)/medium.jpg" }
+    @MainActor func store() -> AnimePosters {
+        AnimePosters(defaults: defaults) { ids in
+            asked.batches.append(ids)
+            return asked.fails ? nil : Dictionary(uniqueKeysWithValues: ids.map { ($0, $0 == 2 ? nil : "better\($0)") })
+        }
+    }
+    MainActor.assumeIsolated {
+        Task { @MainActor in
+            let first = store()
+            async let a = first.best(poster(1)), b = first.best(poster(2)), again = first.best(poster(1))
+            let got = [await a, await b, await again]
+            expectEqual(got, ["better1", poster(2), "better1"], "the better poster, or the same one if there's none")
+            expectEqual(asked.batches.map { $0.sorted() }, [[1, 2]], "asked together, once each")
+            let second = store()
+            expectEqual(second.known(poster(1)), "better1", "saved between launches")
+            _ = await second.best(poster(2))
+            expectEqual(asked.batches.count, 1, "no better one is remembered too")
+            asked.fails = true
+            expectEqual(await second.best(poster(3)), poster(3), "a failed lookup keeps the original")
+            _ = await second.best(poster(4))
+            expectEqual(asked.batches.count, 2, "and isn't repeated right away")
+            asked.fails = false
+            expectEqual(await store().best(poster(3)), "better3", "nor remembered")
+            asked.batches = []
+            let many = store()
+            many.prepare((100..<220).map(poster))
+            _ = await many.best(poster(219))
+            expectEqual(asked.batches.map(\.count), [50, 50, 20], "in groups AniList accepts")
+            done.signal()
+        }
+    }
+    let limit = Date(timeIntervalSinceNow: 5)
+    var finished = false
+    while !finished, Date() < limit {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        finished = done.wait(timeout: .now()) == .success
+    }
+    expect(finished, "the anime poster checks finished")
+}
+
+animePosterChecks()
+
 print(failures == 0 ? "\nAll \(checks) checks passed." : "\n\(failures) of \(checks) checks failed.")
 exit(failures == 0 ? 0 : 1)

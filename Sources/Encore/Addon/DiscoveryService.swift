@@ -107,7 +107,7 @@ enum DiscoveryService {
         let gql = """
         query($s:String){ Staff(search:$s){ name{full native}
           characterMedia(sort:POPULARITY_DESC, perPage:40){ edges{
-            node{ idMal format seasonYear title{english romaji} coverImage{large} }
+            node{ idMal format seasonYear title{english romaji} coverImage{large:extraLarge} }
             characters{ name{full} } } } } }
         """
         guard let resp: AniListStaffResponse = await anilist(gql, ["s": name]),
@@ -233,7 +233,7 @@ enum DiscoveryService {
     }
 
     private static func anilistRelated(mal: Int) async -> [Section] {
-        let node = "idMal type format seasonYear title{english romaji} coverImage{large}"
+        let node = "idMal type format seasonYear title{english romaji} coverImage{large:extraLarge}"
         let gql = """
         query($m:Int){ Media(idMal:$m, type:ANIME){
           relations{ edges{ relationType node{ \(node) } } }

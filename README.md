@@ -95,18 +95,6 @@ installed, either workaround can be dropped.
 Keyboard shortcuts in the player: Space/K play-pause · ←/→ skip (Shift = 1 min) · ↑/↓ volume ·
 F full screen · M mute · I info · N next episode · Esc exit full screen / close.
 
-## Not yet
-
-Dolby Vision: profile 7/8 files play as their HDR10 base; profile 5 (DV-only, common in
-streaming WEB-DLs) shows wrong colors because libmpv's embeddable renderer can't apply
-Dolby Vision, so such streams are tried last and the player offers to switch. HDR is
-shown only on screens that report HDR headroom (the built-in XDR display; most external
-monitors don't). Torrent-only streams need a debrid service configured in AIOStreams.
-Trakt and AniList sync aren't there (Simkl and AIOStreams are).
-
-The app icon (sunset gradient, white play-forward mark) is drawn in code by
-`scripts/make-icon.swift` and built into the bundle; tweak colors or shapes there.
-
 ## Your data
 
 Everything is in `~/Library/Application Support/Encore/`:

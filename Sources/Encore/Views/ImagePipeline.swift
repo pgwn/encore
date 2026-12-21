@@ -140,7 +140,7 @@ struct RemoteImage: View {
         self.maxPixel = maxPixel
         self.fallbackURL = fallbackURL
         self.showsEmpty = showsEmpty
-        _image = State(initialValue: url.map(AnimePosters.shared.known).flatMap(URL.init(string:)).flatMap { ImagePipeline.shared.cached($0, maxPixel: maxPixel) })
+        _image = State(initialValue: url.flatMap(URL.init(string:)).flatMap { ImagePipeline.shared.cached($0, maxPixel: maxPixel) })
     }
 
     var body: some View {
@@ -157,19 +157,12 @@ struct RemoteImage: View {
             }
         }
         .task(id: [url, fallbackURL].map { $0 ?? "" }.joined(separator: "|")) {
-            guard let url, let u = URL(string: await AnimePosters.shared.best(url)), !Task.isCancelled else {
-                if !Task.isCancelled { image = nil }
-                return
-            }
+            guard let url, let u = URL(string: url) else { image = nil; return }
             if let hit = ImagePipeline.shared.cached(u, maxPixel: maxPixel) {
                 image = hit
                 return
             }
             var loaded = await ImagePipeline.shared.image(u, maxPixel: maxPixel)
-            // The poster that was asked for, if a sharper one was tried instead.
-            if loaded == nil, u.absoluteString != url, let asked = URL(string: url) {
-                loaded = await ImagePipeline.shared.image(asked, maxPixel: maxPixel)
-            }
             if loaded == nil, let f = fallbackURL.flatMap(URL.init(string:)) {
                 loaded = await ImagePipeline.shared.image(f, maxPixel: maxPixel)
             }

@@ -58,14 +58,9 @@ final class CatalogRowModel: Identifiable {
             firstPage = Task { [def] in
                 do {
                     let metas = try await client.catalog(def)
-                    items = metas
                     // The posters a row shows first, prepared before it scrolls into view.
-                    AnimePosters.shared.prepare(metas.compactMap(\.poster))
-                    Task {
-                        var first: [String] = []
-                        for poster in metas.prefix(10).compactMap(\.poster) { first.append(await AnimePosters.shared.best(poster)) }
-                        ImagePipeline.shared.prefetch(first, maxPixel: 450)
-                    }
+                    ImagePipeline.shared.prefetch(metas.prefix(10).compactMap(\.poster), maxPixel: 450)
+                    items = metas
                     state = .loaded
                     reachedEnd = metas.isEmpty
                 } catch {

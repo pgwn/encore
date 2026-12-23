@@ -2,17 +2,19 @@ import AppKit
 import SwiftUI
 
 extension PlayerView {
-    /// Sizes the player window to the video's shape, keeping its width where it fits the screen.
+    /// Sizes the player window to the video's shape, keeping its width (the main window's,
+    /// as playback starts) where it fits the screen.
     func fitWindow(_ w: NSWindow, to size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         videoShape = size
         guard !w.styleMask.contains(.fullScreen) else { return }
-        let base = PlayerWindowPlacement.uncover(w)
+        let base = w.frame
+        PlayerWindowPlacement.settle()
         let screen = (w.screen ?? NSScreen.main)?.visibleFrame ?? .init(x: 0, y: 0, width: 1440, height: 900)
-        var width = min(max(base.width, 960), screen.width * 0.9)
+        var width = min(max(base.width, 960), screen.width)
         var height = width * size.height / size.width
-        if height > screen.height * 0.9 {
-            height = screen.height * 0.9
+        if height > screen.height * 0.95 {
+            height = screen.height * 0.95
             width = height * size.width / size.height
         }
         let center = CGPoint(x: base.midX, y: base.midY)

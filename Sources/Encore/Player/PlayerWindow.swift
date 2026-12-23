@@ -43,7 +43,7 @@ struct PlayerWindowContent: View {
 /// Where the player window is while something starts. "Finding streams" shows in the main
 /// window, and the player's own "Starting" screen carries on from it, so the player window
 /// opens exactly over the main one: nothing moves or changes shape until the video starts,
-/// when the window goes to its usual place in the video's shape.
+/// when the window takes the video's shape at the main window's width.
 @MainActor
 enum PlayerWindowPlacement {
     /// Its frame before it covered the main window.
@@ -71,16 +71,17 @@ enum PlayerWindowPlacement {
             && abs(c.width - w.frame.width) < 2 && abs(c.height - w.frame.height) < 2
     }
 
-    /// The frame to size the video from: the usual one if it's covering the main window.
-    static func uncover(_ w: NSWindow) -> NSRect {
-        defer { usual = nil; covering = nil }
-        return isCovering(w) ? usual! : w.frame
+    /// The video has started: from here on, the window is where it's meant to be.
+    static func settle() {
+        usual = nil
+        covering = nil
     }
 
     /// Closed before the video started: the usual frame is the one to remember.
     static func restore(_ w: NSWindow) {
-        guard isCovering(w) else { return }
-        w.setFrame(uncover(w), display: false)
+        guard isCovering(w), let usual else { return }
+        w.setFrame(usual, display: false)
+        settle()
     }
 
     private static func mainWindow(besides w: NSWindow) -> NSWindow? {

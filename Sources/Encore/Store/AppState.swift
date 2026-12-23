@@ -59,7 +59,9 @@ final class CatalogRowModel: Identifiable {
                 do {
                     let metas = try await client.catalog(def)
                     // The posters a row shows first, prepared before it scrolls into view.
-                    ImagePipeline.shared.prefetch(metas.prefix(10).compactMap(\.poster), maxPixel: 450)
+                    if AppState.current?.playStatus == nil, AppState.current?.playback == nil {
+                        ImagePipeline.shared.prefetch(metas.prefix(10).compactMap(\.poster), maxPixel: 450)
+                    }
                     items = metas
                     state = .loaded
                     reachedEnd = metas.isEmpty
@@ -169,6 +171,9 @@ final class AppState {
     var playStatus: PlayStatus?
     var picker: PickerTarget?
     var trailer: TrailerRequest?
+    @ObservationIgnored var startingPlayer: StartingPlayer? {
+        didSet { oldValue?.discard() }
+    }
     @ObservationIgnored var playTask: Task<Void, Never>?
     @ObservationIgnored var prewarmTask: Task<Void, Never>?
     /// Getting the next episode ready near the end of this one (see `prepareNext`).
@@ -315,6 +320,7 @@ final class AppState {
     /// Before quitting: the player saves and reports its stop, the library is written
     /// out, and sync reports still on their way get a moment to arrive.
     func prepareToQuit() async {
+        startingPlayer = nil
         playerTeardown?.run()
         playerTeardown = nil
         watch.flushNow()
@@ -457,7 +463,7 @@ final class AppState {
 
     /// Loads the next few Home rows' first pages ahead of time (they load once each).
     func prefetchRows(after row: CatalogRowModel, count: Int = 3) {
-        guard let client, let i = rows.firstIndex(where: { $0 === row }) else { return }
+        guard playStatus == nil, playback == nil, let client, let i = rows.firstIndex(where: { $0 === row }) else { return }
         for next in rows.dropFirst(i + 1).prefix(count) where next.state == .idle {
             Task { await next.loadIfNeeded(client) }
         }
@@ -700,7 +706,13 @@ final class AppState {
         warmTask?.cancel()
         warmTask = Task {
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, let full = await fullMeta(preview), !Task.isCancelled else { return }
+            guard !Task.isCancelled, playback == nil, playStatus == nil else { return }
+            if preview.type == "movie" { _ = preparedStreams(meta: preview, video: nil) }
+            guard let full = await fullMeta(preview), !Task.isCancelled,
+                  playback == nil, playStatus == nil else { return }
+            if full.isSeriesLike, let video = resumeTarget(for: full).video {
+                _ = preparedStreams(meta: full, video: video)
+            }
             if let bg = full.background ?? preview.background { ImagePipeline.shared.prefetch([bg], maxPixel: 2600) }
             if let logo = full.logo { ImagePipeline.shared.prefetch([logo], maxPixel: 900) }
         }

@@ -29,9 +29,11 @@ enum StreamRanking {
             (matcher.isMismatch(s) ? 4 : 0) + (looksLikePack(s) ? 3 : 0)
                 + (wantsRegularEpisode && s.looksLikeExtra ? 2 : 0) + (s.isDolbyVisionOnly ? 1 : 0)
         }
+        // Filename matching is expensive. Score once per stream, outside the sort.
         var ordered = grouped.enumerated()
-            .sorted { (penalty($0.element), $0.offset) < (penalty($1.element), $1.offset) }
-            .map(\.element)
+            .map { (score: penalty($0.element), index: $0.offset, stream: $0.element) }
+            .sorted { ($0.score, $0.index) < ($1.score, $1.index) }
+            .map(\.stream)
         // The user's own pick (or what last played fine) beats the heuristics.
         // (Unless it's from another season/entry, so a wrong file played once can't stick.)
         if let remembered, remembered.videoId == videoId,

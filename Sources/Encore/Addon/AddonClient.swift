@@ -60,7 +60,10 @@ struct AddonClient: Sendable {
 
     private func get<T: Decodable>(_ path: String, as: T.Type) async throws -> T {
         guard let url = URL(string: base.absoluteString + path) else { throw AddonError.badURL(path) }
-        let (data, resp) = try await Self.session.data(from: url)
+        // Reuse the connection already established for the manifest and metadata
+        // when Play asks the same origin for a stream list.
+        let session = path.hasPrefix("/catalog/") ? Self.session : Self.streamSession
+        let (data, resp) = try await session.data(from: url)
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw AddonError.http(http.statusCode, path)
         }
@@ -96,8 +99,53 @@ struct AddonClient: Sendable {
         return meta
     }
 
+    // Keep playback and metadata separate from artwork and catalog traffic. URLSession
+    // enforces HTTP freshness and no-store directives for signed responses. In memory
+    // only: stream links are secret, so they're never written to disk.
+    private static let streamCache = URLCache(memoryCapacity: 2 << 20, diskCapacity: 0)
+    private static let streamSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.urlCache = streamCache
+        cfg.timeoutIntervalForResource = 45
+        cfg.timeoutIntervalForRequest = 45
+        cfg.networkServiceType = .responsiveData
+        return URLSession(configuration: cfg)
+    }()
+
+    // Only same-origin playback links can benefit from the list connection.
+    // Unrelated sources use the probe's isolated session.
+    func probeSession(for url: URL) -> URLSession? {
+        guard url.scheme == base.scheme, url.host == base.host, url.port == base.port,
+              url.user == nil, url.password == nil else { return nil }
+        return Self.streamSession
+    }
+
+    private func streamRequest(type: String, videoId: String) -> URLRequest? {
+        let path = "/stream/\(Self.enc(type))/\(Self.enc(videoId)).json"
+        guard let url = URL(string: base.absoluteString + path) else { return nil }
+        return URLRequest(url: url)
+    }
+
+    func invalidateStreams(type: String, videoId: String) {
+        if let request = streamRequest(type: type, videoId: videoId) {
+            Self.streamCache.removeCachedResponse(for: request)
+        }
+    }
+
     func streams(type: String, videoId: String) async throws -> [StreamItem] {
-        try await get("/stream/\(Self.enc(type))/\(Self.enc(videoId)).json", as: StreamsResponse.self).streams
+        guard let request = streamRequest(type: type, videoId: videoId) else { throw AddonError.badURL(videoId) }
+        let (data, response) = try await Self.streamSession.data(for: request)
+        do {
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw AddonError.http(http.statusCode, "/stream")
+            }
+            let items = try JSONDecoder().decode(StreamsResponse.self, from: data).streams
+            if !items.contains(where: \.isPlayable) { Self.streamCache.removeCachedResponse(for: request) }
+            return items
+        } catch {
+            Self.streamCache.removeCachedResponse(for: request)
+            throw error
+        }
     }
 
     func subtitles(type: String, videoId: String) async throws -> [SubtitleItem] {

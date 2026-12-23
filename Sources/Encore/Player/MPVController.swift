@@ -121,6 +121,7 @@ final class MPVController {
     @ObservationIgnored nonisolated(unsafe) private var lastError: String?
     /// vo=libmpv drops the video track if a file starts before the render context
     /// exists, so loads wait for the layer to create it.
+    @ObservationIgnored var waitingView: MPVVideoView?
     @ObservationIgnored private var renderReady = false
     /// The open file's first picture is ready to show.
     private(set) var pictureReady = false
@@ -182,6 +183,7 @@ final class MPVController {
                        "load-commands", "load-context-menu", "load-auto-profiles", "load-osd-console"] {
             opt(script, "no")
         }
+        opt("cache-pause-initial", "no")
         opt("cache-pause-wait", "2")
         // Audio goes through AVFoundation, which takes the surround mix as it is (7.1 stays
         // 7.1 even on AirPods) and lets macOS apply Spatial Audio to it. Sending it to

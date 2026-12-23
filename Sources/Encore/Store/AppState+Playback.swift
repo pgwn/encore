@@ -10,26 +10,40 @@ extension AppState {
         playStatus?.phase == .working && playStatus?.videoId == videoId
     }
 
+    private func stagePlayer(meta: Meta, video: Video?) {
+        guard playback == nil, !settings.passthrough, !settings.exclusiveAudio else { return }
+        let asked = audioLanguages(original: originalLanguages.known(meta) ?? OriginalLanguage.guess(meta))
+        let saved = watch.trackChoice(for: meta.id)?.audio
+        let languages = saved.map { (languageCodes($0) + [asked].compactMap { $0 }).joined(separator: ",") } ?? asked
+        startingPlayer = StartingPlayer(settings: settings,
+            position: watch.resumePosition(metaId: meta.id, videoId: video?.id ?? meta.id), languages: languages)
+    }
+
     /// Finds streams and plays the first one that checks out. Progress and failures
     /// show in the status panel, which can cancel it.
     func requestPlay(meta: Meta, video: Video?, preferBingeGroup: String? = nil, comingUp: Bool = false) {
         playTask?.cancel()
+        startingPlayer = nil
         playTask = Task { await startPlayback(meta: meta, video: video, preferBingeGroup: preferBingeGroup, comingUp: comingUp) }
     }
 
     /// Plays one stream the user picked, after checking it.
     func requestPlay(meta: Meta, video: Video?, stream: StreamItem, alternatives: [StreamItem]) {
         playTask?.cancel()
+        startingPlayer = nil
         playTask = Task {
+            guard !Task.isCancelled else { return }
             playStatus = PlayStatus(meta: meta, video: video, message: "Checking stream…", detail: stream.oneLine)
             lookUpLanguage(for: meta)
-            switch await check(stream) {
+            if checkedURL(stream) == nil { stagePlayer(meta: meta, video: video) }
+            switch await check(stream, stage: startingPlayer) {
             case .playable(let url):
                 guard !Task.isCancelled else { return }
                 playStatus = nil
                 play(meta: meta, video: video, stream: stream, url: url, alternatives: alternatives)
             case .failed(let reason), .unreachable(let reason):
                 guard !Task.isCancelled, !StreamProbe.isCancelled(reason) else { return }
+                startingPlayer = nil
                 // The list stays on the loading screen, so another can be picked right there.
                 playStatus = PlayStatus(meta: meta, video: video, phase: .failed,
                                         message: "That stream didn't work", detail: reason, streams: alternatives)
@@ -39,6 +53,7 @@ extension AppState {
 
     func cancelPlay() {
         playTask?.cancel()
+        startingPlayer = nil
         playTask = nil
         playStatus = nil
     }
@@ -83,7 +98,9 @@ extension AppState {
         let entries = continueRow.filter { $0.videoId != latest }.prefix(3)
         Task {
             for entry in entries {
-                guard playback == nil, let meta = await fullMeta(type: entry.title.type, id: entry.title.id) else { continue }
+                guard playback == nil, playStatus == nil else { return }
+                guard let meta = await fullMeta(type: entry.title.type, id: entry.title.id) else { continue }
+                guard playback == nil, playStatus == nil else { return }
                 let video = meta.videos.first { $0.id == entry.videoId }
                 if meta.isSeriesLike, video == nil { continue }
                 _ = try? await preparedStreams(meta: meta, video: video).value
@@ -91,15 +108,23 @@ extension AppState {
         }
     }
 
-    /// How long Play waits for the best stream alone before the next one may go first.
-    static let streamPatience: Double = 3
+    /// How long a stream that's ready waits for a higher-ranked one still being checked.
+    static let streamPatience: Double = 1
 
     func startPlayback(meta: Meta, video: Video?, preferBingeGroup: String?, comingUp: Bool = false) async {
+        guard !Task.isCancelled else { return }
         prewarmTask?.cancel()
         var status = PlayStatus(meta: meta, video: video, message: "Finding streams…", comingUp: comingUp)
         playStatus = status
         lookUpLanguage(for: meta)
+        let needsList = prepared[video?.id ?? meta.id] == nil
         let list = preparedStreams(meta: meta, video: video)
+        // Let the addon request start first, then prepare the renderer during the wait.
+        if needsList {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            stagePlayer(meta: meta, video: video)
+        }
         if preferBingeGroup == nil, await playLastStream(meta: meta, video: video, list: list, comingUp: comingUp) { return }
         guard !Task.isCancelled else { return }
         let found: PreparedStreams
@@ -108,6 +133,7 @@ extension AppState {
         } catch {
             guard !Task.isCancelled else { return }
             status.phase = .failed
+            startingPlayer = nil
             status.message = "Couldn't get streams"
             status.detail = error.localizedDescription
             playStatus = status
@@ -118,53 +144,86 @@ extension AppState {
         let ordered = order(streams, matcher: matcher, meta: meta, video: video, preferBingeGroup: preferBingeGroup)
         let candidates = Array(ordered.prefix(8))
 
-        // Check one stream ahead of the one being waited on, so a dead link doesn't cost a
-        // full round trip before the next is tried. At most two checks are in flight.
-        var checks: [Int: Task<StreamProbe.Result, Never>] = [:]
-        func launch(_ i: Int) {
-            guard i < candidates.count, checks[i] == nil else { return }
-            let stream = candidates[i]
-            checks[i] = Task { await self.check(stream) }
-        }
-        defer { checks.values.forEach { $0.cancel() } }
+        // Keep two probes in flight. A failed backup frees its slot immediately.
+        // Once a backup is ready, higher-ranked streams get `streamPatience` more to answer.
+        enum Event { case result(Int, StreamProbe.Result), deadline }
+        let (events, sink) = AsyncStream<Event>.makeStream()
+        var checks: [Int: Task<Void, Never>] = [:]
+        var next = 0
         var unreachableCount = 0
-        launch(0)
-        for (i, stream) in candidates.enumerated() {
-            if checkedURL(stream) == nil { launch(i + 1) }
-            status.message = candidates.count > 1 ? "Checking stream \(i + 1) of \(candidates.count)…" : "Checking stream…"
-            status.detail = stream.oneLine
+        var ready: (index: Int, url: URL)?
+        var elapsed = false
+        var deadline: Task<Void, Never>?
+        defer {
+            deadline?.cancel()
+            sink.finish()
+            checks.values.forEach { $0.cancel() }
+        }
+        func fill() {
+            while checks.count < 2, next < candidates.count, ready == nil {
+                let index = next
+                let stream = candidates[index]
+                next += 1
+                checks[index] = Task {
+                    guard !Task.isCancelled else { return }
+                    let result = await self.check(stream, stage: self.startingPlayer, rank: index)
+                    sink.yield(.result(index, result))
+                }
+                if checkedURL(stream) != nil { break }
+            }
+        }
+        if startingPlayer == nil, let first = candidates.first, checkedURL(first) == nil {
+            stagePlayer(meta: meta, video: video)
+        }
+        fill()
+        var iterator = events.makeAsyncIterator()
+        while let first = checks.keys.min() {
+            status.message = candidates.count > 1 ? "Checking stream \(first + 1) of \(candidates.count)…" : "Checking stream…"
+            status.detail = candidates[first].oneLine
             playStatus = status
-            launch(i)
-            let check = checks[i]!
-            var result = await withinTime(Self.streamPatience, fallback: nil) { await check.value as StreamProbe.Result? }
-            var stream = stream
-            // Taking long to answer (its source may be fetching it, for up to half a minute):
-            // the next one plays if it's ready first.
-            while result == nil, !Task.isCancelled {
-                if i + 1 < candidates.count, let url = checkedURL(candidates[i + 1]) {
-                    stream = candidates[i + 1]
-                    result = .playable(url)
-                } else {
-                    result = await withinTime(0.1, fallback: nil) { await check.value as StreamProbe.Result? }
+            guard let event = await iterator.next() else { return }
+            guard !Task.isCancelled else { return }
+            switch event {
+            case .deadline: elapsed = true
+            case .result(let index, let result):
+                checks[index] = nil
+                let stream = candidates[index]
+                switch result {
+                case .playable(let url):
+                    if index < (ready?.index ?? Int.max) { ready = (index, url) }
+                case .failed(let reason):
+                    if !StreamProbe.isCancelled(reason) {
+                        status.failures.append("\(stream.oneLine): \(reason)")
+                    }
+                case .unreachable(let reason):
+                    unreachableCount += 1
+                    status.failures.append("\(stream.oneLine): \(reason)")
                 }
             }
-            guard !Task.isCancelled, let result else { return }
-            switch result {
-            case .playable(let url):
-                guard !Task.isCancelled else { return }
-                playStatus = nil
-                play(meta: meta, video: video, stream: stream, url: url, alternatives: ordered)
-                playback?.matcher = matcher
-                playback?.comingUp = comingUp
-                return
-            case .failed(let reason) where StreamProbe.isCancelled(reason):
-                continue
-            case .failed(let reason):
-                status.failures.append("\(stream.oneLine): \(reason)")
-            case .unreachable(let reason):
-                unreachableCount += 1
-                status.failures.append("\(stream.oneLine): \(reason)")
+            if let winner = ready {
+                let candidate = candidates[winner.index]
+                let safeBackup = !matcher.isMismatch(candidate) && !candidate.looksLikeExtra
+                if winner.index < (checks.keys.min() ?? Int.max) || (elapsed && safeBackup) {
+                    playStatus = nil
+                    play(meta: meta, video: video, stream: candidate, url: winner.url, alternatives: ordered)
+                    playback?.matcher = matcher
+                    playback?.comingUp = comingUp
+                    return
+                }
+                if deadline == nil {
+                    deadline = Task {
+                        try? await Task.sleep(for: .seconds(Self.streamPatience))
+                        if !Task.isCancelled { sink.yield(.deadline) }
+                    }
+                }
             }
+            fill()
+        }
+        let key = video?.id ?? meta.id
+        startingPlayer = nil
+        if prepared[key]?.task == list {
+            prepared[key] = nil
+            client?.invalidateStreams(type: meta.type, videoId: key)
         }
 
         status.phase = .failed
@@ -230,6 +289,7 @@ extension AppState {
     /// A stream didn't work: it didn't check out, or it stopped or wouldn't play.
     func noteStreamFailed(_ stream: StreamItem, reason: String, now: Date = Date()) {
         guard !StreamProbe.isCancelled(reason) else { return }
+        if let key = stream.url { probed[key] = nil }
         streamFailures = streamFailures.filter { now.timeIntervalSince($0.value.at) < Self.failureMemory }
         for key in Self.failureKeys(stream) { streamFailures[key] = (reason, now) }
     }
@@ -265,13 +325,18 @@ extension AppState {
 
     /// Checks a stream, reusing a recent result. Only successes are remembered: debrid
     /// links stay valid for hours, but a failure (e.g. still downloading) may clear up.
-    func check(_ stream: StreamItem) async -> StreamProbe.Result {
+    func check(_ stream: StreamItem, stage: StartingPlayer? = nil, rank: Int = 0) async -> StreamProbe.Result {
         guard let key = stream.url else { return await StreamProbe.check(stream) }
         if let url = checkedURL(stream) { return .playable(url) }
         if let underWay = probing[key] { return await underWay.value }
         // Its own task: leaving the page or pressing Play cancels whoever was waiting, not a
         // check that's already half done.
-        let task = Task { await StreamProbe.check(stream) }
+        let task = Task { [weak stage, client] in
+            guard stage != nil else { return await StreamProbe.check(stream, client: client) }
+            return await StreamProbe.check(stream, client: client) { [weak stage] url in
+                Task { @MainActor in stage?.hint(url, stream: stream, rank: rank) }
+            }
+        }
         probing[key] = task
         let result = await task.value
         probing[key] = nil
@@ -297,18 +362,18 @@ extension AppState {
     func prewarm(meta: Meta, video: Video?) {
         if meta.isSeriesLike, video == nil { return }
         // Its page was opened on purpose, and Play is often the next click.
-        runPrewarm(after: 0.2) { (meta, video) }
+        runPrewarm(after: 0) { (meta, video) }
     }
 
     /// Same, for a Continue Watching entry (looks up the title first; that's cached too).
     func prewarm(_ entry: WatchEntry) {
-        runPrewarm { [weak self] in
+        runPrewarm(after: 0.2) { [weak self] in
             guard let meta = await self?.fullMeta(type: entry.title.type, id: entry.title.id) else { return nil }
             return (meta, meta.videos.first { $0.id == entry.videoId })
         }
     }
 
-    func runPrewarm(after delay: Double = 0.6, _ target: @escaping () async -> (Meta, Video?)?) {
+    func runPrewarm(after delay: Double, _ target: @escaping () async -> (Meta, Video?)?) {
         guard client != nil, playback == nil, playStatus?.phase != .working else { return }
         prewarmTask?.cancel()
         prewarmTask = Task {

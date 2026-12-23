@@ -55,14 +55,18 @@ struct DetailView: View {
         .background(Theme.base.opacity(0.35))
         .task(id: preview.id) {
             app.ambientImage = preview.background ?? preview.poster
+            if preview.type == "movie" { app.prewarm(meta: preview, video: nil) }
             full = await app.fullMeta(preview)
+            guard !Task.isCancelled else { return }
             if season == nil {
                 let resume = app.resumeTarget(for: meta).video
                 season = resume?.season ?? meta.seasons.first
                 episodeAnchor = resume?.id
             }
             let current = meta
-            app.prewarm(meta: current, video: app.resumeTarget(for: current).video)
+            if preview.type != "movie" {
+                app.prewarm(meta: current, video: app.resumeTarget(for: current).video)
+            }
             async let rel = DiscoveryService.related(to: current)
             async let lang = app.originalLanguages.find(current)
             async let extraCast = current.cast.isEmpty ? DiscoveryService.cast(for: current) : []
@@ -260,7 +264,11 @@ struct DetailView: View {
                             stillFallback: episodeDetails.image(season: v.season, episode: v.episode),
                             fallbackImage: meta.background,
                             progress: app.watch.progress(videoId: v.id),
-                            isLoading: app.isStarting(v.id)
+                            isLoading: app.isStarting(v.id),
+                            onLift: {
+                                let title = meta
+                                app.runPrewarm(after: 0.3) { (title, v) }
+                            }
                         ) { play(v) }
                         .id(v.id)
                         .contextMenu {

@@ -45,16 +45,32 @@ enum StreamProbe {
         ("500", "AIOStreams error"),
     ]
 
-    static func check(_ stream: StreamItem) async -> Result {
+    private final class RedirectObserver: NSObject, URLSessionTaskDelegate {
+        let hint: @Sendable (URL) -> Void
+        init(_ hint: @escaping @Sendable (URL) -> Void) { self.hint = hint }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            if let url = request.url { hint(url) }
+            return request
+        }
+    }
+
+    static func check(_ stream: StreamItem, client: AddonClient? = nil,
+                      redirect: (@Sendable (URL) -> Void)? = nil) async -> Result {
         guard let raw = stream.url, let url = URL(string: raw) else { return .failed("No direct link") }
-        var req = URLRequest(url: url)
+        let connection = client?.probeSession(for: url) ?? session
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        if connection !== session { req.httpShouldHandleCookies = false }
+        req.networkServiceType = .responsiveData
         req.setValue("bytes=0-", forHTTPHeaderField: "Range")
         req.setValue("Encore/1.0", forHTTPHeaderField: "User-Agent")
         for (k, v) in stream.requestHeaders { req.setValue(v, forHTTPHeaderField: k) }
 
         do {
             // bytes(for:) returns once headers arrive; cancelling skips the body.
-            let (bytes, response) = try await session.bytes(for: req)
+            let (bytes, response) = try await connection.bytes(for: req, delegate: redirect.map(RedirectObserver.init))
             bytes.task.cancel()
             guard let http = response as? HTTPURLResponse, let final = http.url else {
                 return .failed("No response")

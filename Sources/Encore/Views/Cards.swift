@@ -187,6 +187,7 @@ struct EpisodeCard: View {
     let fallbackImage: String?
     let progress: Double
     let isLoading: Bool
+    let onLift: () -> Void
     let action: () -> Void
 
     private var watched: Bool { progress > 0.92 }
@@ -230,7 +231,7 @@ struct EpisodeCard: View {
                 }
                 .frame(width: 280, height: 158)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .hoverLift(scale: 1.05)
+                .hoverLift(scale: 1.05, onLift: onLift)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(kicker ?? video.episode.map { "EPISODE \($0)" } ?? "")

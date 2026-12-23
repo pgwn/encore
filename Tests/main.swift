@@ -626,6 +626,17 @@ section("AddonClient manifest URLs") {
     expect((try? AddonClient(manifestURL: "not a url")) == nil, "junk is refused")
 }
 
+section("Playback probe connection reuse") {
+    let client = try AddonClient(manifestURL: "https://a.example/path/manifest.json")
+    let first = client.probeSession(for: URL(string: "https://a.example/play/1")!)
+    expect(first != nil, "same-origin probe can share the addon session")
+    expect(first === client.probeSession(for: URL(string: "https://a.example/play/2")!), "reuse across links")
+    for other in ["http://a.example", "https://a.example:8443", "https://a.example.invalid",
+                  "https://user@a.example", "https://b.example"] {
+        expect(client.probeSession(for: URL(string: other)!) == nil, "probe stays isolated for \(other)")
+    }
+}
+
 section("Episode air dates") {
     func video(_ released: String?) -> Video {
         decode(released.map { #"{"id":"tt1:1:9","released":"\#($0)"}"# } ?? #"{"id":"tt1:1:9"}"#)

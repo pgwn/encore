@@ -3,7 +3,10 @@ import SwiftUI
 
 struct VideoSurface: NSViewRepresentable {
     let controller: MPVController
-    func makeNSView(context: Context) -> MPVVideoView { MPVVideoView(controller: controller) }
+    func makeNSView(context: Context) -> MPVVideoView {
+        defer { controller.waitingView = nil }
+        return controller.waitingView ?? MPVVideoView(controller: controller)
+    }
     func updateNSView(_ nsView: MPVVideoView, context: Context) {}
 }
 
@@ -359,9 +362,20 @@ struct PlayerView: View {
 
     func start() {
         focused = true
-        let p = MPVController(settings: app.settings)
+        let staged = app.startingPlayer?.take(request, languages: audioLanguages)
+        app.startingPlayer = nil
+        let p = staged?.0 ?? MPVController(settings: app.settings)
         player = p
         placeSubtitles()
+        if languageUnsettled {
+            holdingForLanguage = true
+            p.setPaused(true)
+        }
+        if staged?.1 != true {
+            p.load(url: currentURL.absoluteString, headers: stream.requestHeaders, startAt: request.startAt,
+                   audioLanguages: audioLanguages)
+        }
+        if staged != nil, !holdingForLanguage { p.setPaused(false) }
         let skip = Double(app.settings.skipInterval)
         nowPlaying = NowPlaying(
             title: request.title, subtitle: request.video.map { _ in request.subtitle ?? "" },
@@ -376,12 +390,6 @@ struct PlayerView: View {
                 next: nextVideo.map { next in { playNext(next) } }
             )
         )
-        if languageUnsettled {
-            holdingForLanguage = true
-            p.setPaused(true)
-        }
-        p.load(url: currentURL.absoluteString, headers: stream.requestHeaders, startAt: request.startAt,
-               audioLanguages: audioLanguages)
         // Quitting never makes this view disappear; the app runs the teardown itself.
         let id = request.id
         app.playerTeardown = (id, { teardown() })

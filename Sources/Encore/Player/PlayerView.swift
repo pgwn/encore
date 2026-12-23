@@ -321,7 +321,10 @@ struct PlayerView: View {
         // The next episode didn't start (or that was cancelled): the buttons work again.
         .onChange(of: app.playStatus?.phase) { _, phase in if phase != .working { advancing = false } }
         // Captions move up out of the controls' way while they show, and back down after.
-        .onChange(of: controlsVisible) { placeSubtitles() }
+        .onChange(of: controlsVisible) {
+            placeSubtitles()
+            if let player { setPositionStep(player) }
+        }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewWidth = $0.width; viewHeight = $0.height; placeSubtitles() }
     }
 

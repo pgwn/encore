@@ -82,6 +82,14 @@ struct MediaTrack: Identifiable, Hashable {
 @MainActor
 final class MPVController {
     var position: Double = 0
+    /// How far playback moves before `position` follows (each change redraws the player):
+    /// further while nothing on screen shows the time. Finer again, it catches up at once.
+    @ObservationIgnored var positionStep = MPVController.finePositionStep {
+        didSet { if positionStep < oldValue, exactPosition != position { position = exactPosition } }
+    }
+    nonisolated static let finePositionStep = 0.25, coarsePositionStep = 1.0
+    /// Where playback is, as mpv last said.
+    @ObservationIgnored private var exactPosition: Double = 0
     var duration: Double = 0
     var paused = false { didSet { updateDisplayAwake() } }
     var buffering = true
@@ -242,8 +250,13 @@ final class MPVController {
             ("pause", MPV_FORMAT_FLAG), ("paused-for-cache", MPV_FORMAT_FLAG),
             ("seeking", MPV_FORMAT_FLAG), ("demuxer-cache-duration", MPV_FORMAT_DOUBLE),
             ("speed", MPV_FORMAT_DOUBLE),
-            ("track-list", MPV_FORMAT_NONE), ("video-params", MPV_FORMAT_NONE),
+            ("track-list", MPV_FORMAT_NONE),
             ("aid", MPV_FORMAT_NONE), ("sid", MPV_FORMAT_NONE),
+            // One by one, with their values: mpv reports all of "video-params" as changed on
+            // every frame, and each report had every track read again and the player redrawn.
+            ("video-params/w", MPV_FORMAT_INT64), ("video-params/h", MPV_FORMAT_INT64),
+            ("video-params/dw", MPV_FORMAT_INT64), ("video-params/dh", MPV_FORMAT_INT64),
+            ("video-params/gamma", MPV_FORMAT_STRING), ("video-params/colormatrix", MPV_FORMAT_STRING),
         ]
         for (name, format) in observed { mpv_observe_property(handle, 0, name, format) }
 
@@ -576,8 +589,8 @@ final class MPVController {
     /// A pause doesn't count, and neither does a slow connection: data still coming in
     /// means it's filling the buffer, however long that takes.
     private func updateStall(speed: Int) -> Bool {
-        guard !paused, position == lastCheckedPosition, speed == 0 else {
-            lastCheckedPosition = position
+        guard !paused, exactPosition == lastCheckedPosition, speed == 0 else {
+            lastCheckedPosition = exactPosition
             stalledChecks = 0
             return false
         }
@@ -657,6 +670,11 @@ final class MPVController {
     private func noteMissingFont(_ family: String) {
         guard subtitleStyle == .clean, missingFonts.insert(family).inserted else { return }
         styleMissingFonts()
+    }
+
+    /// A track just switched to can have its styles readable only a moment later.
+    func recheckMissingFonts() {
+        if !missingFonts.isEmpty { styleMissingFonts() }
     }
 
     /// Draws the current track's dialogue as plain Encore Sans captions where its own font
@@ -838,7 +856,9 @@ final class MPVController {
         switch change {
         // Published at most ~4×/s: every change redraws the player, and nothing on screen
         // needs per-frame precision. Jumps (seeks) go through at once.
-        case .double("time-pos", let v): if abs(v - position) >= 0.25 { position = v }
+        case .double("time-pos", let v):
+            exactPosition = v
+            if abs(v - position) >= positionStep { position = v }
         case .double("duration", let v): duration = v
         case .double("demuxer-cache-duration", let v): if abs(v - cacheSeconds) >= 1 { cacheSeconds = v }
         case .double("speed", let v): speed = v
@@ -851,10 +871,11 @@ final class MPVController {
         case .levelRefused(let request): levelFallback(request: request)
         case .facts(let f):
             facts = f
-            audioTracks = f.audio
-            subtitleTracks = f.subtitles
-            selectedAudio = f.selectedAudio
-            selectedSubtitle = f.selectedSubtitle
+            // Only what's different: setting these redraws the player.
+            if audioTracks != f.audio { audioTracks = f.audio }
+            if subtitleTracks != f.subtitles { subtitleTracks = f.subtitles }
+            if selectedAudio != f.selectedAudio { selectedAudio = f.selectedAudio }
+            if selectedSubtitle != f.selectedSubtitle { selectedSubtitle = f.selectedSubtitle }
             styleMissingFonts()
         case .endCheck(let load, let ended, let time, let speed):
             endChecked(load: load, ended: ended, at: time, speed: speed)

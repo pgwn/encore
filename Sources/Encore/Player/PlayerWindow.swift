@@ -154,6 +154,8 @@ struct PlayerWindowConfigurator: NSViewRepresentable {
 
         private func configure(_ w: NSWindow) {
             w.backgroundColor = .black
+            // Nothing to reopen after a restart, and macOS kept taking pictures of it for that.
+            w.isRestorable = false
             w.isMovableByWindowBackground = true
             w.titlebarAppearsTransparent = true
             fixBehavior(w)

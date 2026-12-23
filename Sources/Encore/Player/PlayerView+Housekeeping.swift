@@ -13,6 +13,8 @@ extension PlayerView {
             tick += 1
             guard let p = player, !tornDown else { continue }
             autoHideControls(p)
+            setPositionStep(p)
+            p.recheckMissingFonts()
             trackProgress(p, tick: tick)
             trackBuffering(p)
             reportPlayback(p, tick: tick)
@@ -53,6 +55,15 @@ extension PlayerView {
             controlsVisible = false
             NSCursor.setHiddenUntilMouseMoves(true)
         }
+    }
+
+    /// The time only has to be exact while it shows, around a skip button's start and end,
+    /// and near the end of the video.
+    func setPositionStep(_ p: MPVController) {
+        let exact = !started || controlsVisible || seekFlashVisible || upNextDue || p.duration - p.position < 60
+            || segments.contains { abs($0.start - p.position) < 5 || abs($0.end - p.position) < 5 }
+        let step = exact ? MPVController.finePositionStep : MPVController.coarsePositionStep
+        if p.positionStep != step { p.positionStep = step }
     }
 
     /// Saves the position every 5 s (and the moment the end is reached), and logs screen
@@ -258,6 +269,7 @@ extension PlayerView {
 
     func flashTimeline() {
         seekFlashVisible = true
+        player?.positionStep = MPVController.finePositionStep
         seekFlashTask?.cancel()
         seekFlashTask = Task {
             try? await Task.sleep(for: .milliseconds(1500))

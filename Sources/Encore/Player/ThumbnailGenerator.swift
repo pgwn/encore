@@ -214,6 +214,9 @@ final class ThumbnailGenerator: @unchecked Sendable {
         decoder = dec
         guard avcodec_parameters_to_context(dec, stream.pointee.codecpar) >= 0 else { failed = true; return }
         dec.pointee.thread_count = 0 // automatic
+        // Not several frames at once: only one is wanted, and it would wait for the others
+        // to be read and decoded too (and keep them all in memory).
+        dec.pointee.thread_type = FF_THREAD_SLICE
         // Hardware decoding (VideoToolbox), as the player uses: a 4K HEVC keyframe takes
         // a few ms instead of a few hundred. Falls back to software if unavailable.
         var hw: UnsafeMutablePointer<AVBufferRef>?
@@ -299,9 +302,9 @@ final class ThumbnailGenerator: @unchecked Sendable {
         if pending != nil || !ahead.isEmpty {
             queue.async { self.pump() }
         } else if !sweep.isEmpty {
-            // The background fill is paced (it ran the thread flat out alongside playback);
-            // a hover arriving meanwhile is picked up at once by request().
-            queue.asyncAfter(deadline: .now() + (background ? 0.35 : 0.05)) { self.pump() }
+            // The background fill is paced: it's the most work there is alongside playback,
+            // and a hover arriving meanwhile is picked up at once by request().
+            queue.asyncAfter(deadline: .now() + (background ? 1 : 0.05)) { self.pump() }
         } else {
             scheduleIdleClose()
         }

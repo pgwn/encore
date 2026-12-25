@@ -69,6 +69,10 @@ struct HoverLift: ViewModifier {
                         .fill(Color.black)
                         .shadow(color: .black.opacity(0.55), radius: 22, y: 14)
                         .transition(.opacity)
+                        // When a scroll (or a row's ‹ › paging) settles, drop the lift: the card
+                        // has usually moved out from under the pointer without being told.
+                        // Here so that only a lifted card listens.
+                        .onReceive(NotificationCenter.default.publisher(for: ScrollActivity.settled)) { _ in hovering = false }
                 }
             }
             .scaleEffect(hovering ? scale : 1)
@@ -87,11 +91,6 @@ struct HoverLift: ViewModifier {
                     if hovering { hovering = false }
                 }
             }
-            // When a scroll (or a row's ‹ › paging) settles, drop any lift: the card that
-            // was lifted has usually moved out from under the pointer without being told.
-            .onReceive(NotificationCenter.default.publisher(for: ScrollActivity.settled)) { _ in
-                if hovering { hovering = false }
-            }
     }
 }
 
@@ -105,12 +104,23 @@ enum ScrollActivity {
     private static var monitor: Any?
     private static var settle: DispatchWorkItem?
 
+    /// The window that's scrolling, held still meanwhile: with content under the title bar,
+    /// AppKit works out anew on every frame which parts of the page the window can be dragged
+    /// by, going through every card.
+    private static weak var held: NSWindow?
+
     /// For scrolls that aren't wheel/trackpad gestures (the rows' ‹ › buttons).
-    static func scrolled(for seconds: Double) {
+    static func scrolled(for seconds: Double, in window: NSWindow? = nil) {
         isScrolling = true
+        if held == nil, let window = window ?? NSApp.keyWindow, window.isMovable {
+            window.isMovable = false
+            held = window
+        }
         settle?.cancel()
         let work = DispatchWorkItem {
             isScrolling = false
+            held?.isMovable = true
+            held = nil
             NotificationCenter.default.post(name: settled, object: nil)
         }
         settle = work
@@ -120,15 +130,8 @@ enum ScrollActivity {
     static func install() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            isScrolling = true
-            settle?.cancel()
-            let work = DispatchWorkItem {
-                isScrolling = false
-                NotificationCenter.default.post(name: settled, object: nil)
-            }
-            settle = work
             // Momentum events keep arriving until the scroll stops; settle shortly after.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+            scrolled(for: 0.18, in: event.window)
             return event
         }
     }

@@ -17,16 +17,18 @@ extension AppState {
             .prefix(25)
         var found: [UpcomingEpisode] = []
         var fresh: [WatchEntry] = []
+        var expected: [WatchEntry] = []
         var scheduled: [UpcomingEpisode] = []
         var unavailable = Set<String>()
         let window = Self.calendarWindow(now: Date())
-        struct Found { var next: UpcomingEpisode?; var fresh: WatchEntry?; var scheduled: [UpcomingEpisode] = []; var failed: String? }
+        struct Found { var next: UpcomingEpisode?; var fresh: WatchEntry?; var expected: WatchEntry?; var scheduled: [UpcomingEpisode] = []; var failed: String? }
         await withTaskGroup(of: Found.self) { group in
             for title in followed {
                 group.addTask { @MainActor in
                     guard let meta = await self.fullMeta(type: title.type, id: title.id, mustBeFresh: true) else { return Found(failed: title.id) }
                     let now = Date()
                     let newEpisode = self.newEpisode(of: meta, now: now)
+                    if let newEpisode { self.showNewEpisode(newEpisode) }
                     let regular = meta.videos.filter { ($0.season ?? 1) > 0 }
                     let next = regular
                         .filter { !$0.hasAired(now: now) }
@@ -36,23 +38,27 @@ extension AppState {
                     // on from Continue Watching instead (the calendar still has them all).
                     let caughtUp = self.nextToWatch(in: meta).map { !$0.hasAired(now: now) } ?? true
                     let upNext = caughtUp ? next : nil
+                    let expected = upNext?.released.flatMap { self.newEpisode(of: meta, now: $0.addingTimeInterval(1)) }
                     guard upNext != nil || !inWindow.isEmpty else { return Found(fresh: newEpisode) }
                     let lengths = await DiscoveryService.episodeDetails(for: meta)
                     func item(_ v: Video) -> UpcomingEpisode {
                         UpcomingEpisode(meta: meta, video: v, runtime: lengths.minutes(season: v.season, episode: v.episode))
                     }
-                    return Found(next: upNext.map(item), fresh: newEpisode, scheduled: inWindow.map(item))
+                    return Found(next: upNext.map(item), fresh: newEpisode, expected: expected, scheduled: inWindow.map(item))
                 }
             }
             for await f in group {
                 if let n = f.next { found.append(n) }
                 if let n = f.fresh { fresh.append(n) }
+                if let n = f.expected { expected.append(n) }
                 scheduled += f.scheduled
                 if let id = f.failed { unavailable.insert(id) }
             }
         }
         // Titles that couldn't be looked up keep what they had, and it's tried again soon.
-        if !unavailable.isEmpty {
+        if unavailable.isEmpty {
+            Self.saveExpectedEpisodes(expected)
+        } else {
             found += upcoming.filter { unavailable.contains($0.meta.id) }
             fresh += newEpisodes.filter { unavailable.contains($0.title.id) }
             scheduled += calendar.filter { unavailable.contains($0.meta.id) }
@@ -65,6 +71,12 @@ extension AppState {
         newEpisodes = fresh.filter { !hiddenNewEpisodes.contains($0.videoId) && freshSeen.insert($0.videoId).inserted }
         calendar = Self.uniqueEpisodes(scheduled).sorted { ($0.video.released ?? .distantFuture) < ($1.video.released ?? .distantFuture) }
         calendarLoaded = true
+    }
+
+    /// Adds one as soon as it's found, rather than once every show has been checked.
+    private func showNewEpisode(_ entry: WatchEntry) {
+        guard !hiddenNewEpisodes.contains(entry.videoId), !newEpisodes.contains(where: { $0.videoId == entry.videoId }) else { return }
+        newEpisodes = newEpisodes.filter { $0.title.id != entry.title.id } + [entry]
     }
 
     /// Each episode once, keeping the first: by its id, and by show name, season and
@@ -137,7 +149,19 @@ extension AppState {
 
     // MARK: Recommendations
 
-    /// "Recommended for You": related titles of what you've watched lately (and My List),
+    /// The titles recommendations start from: ones you rated well, then what you've watched
+    /// lately. A title only saved to My List, or opened and left within its first tenth,
+    /// says nothing about what you watch.
+    nonisolated static func recommendationSeeds(liked: [SavedTitle], started: [WatchEntry], finished: [SavedTitle]) -> [SavedTitle] {
+        let done = Set(finished.map(\.id))
+        let watching = started.filter {
+            done.contains($0.title.id) || $0.progress >= 0.1 || ($0.episode ?? 1) > 1 || ($0.season ?? 1) > 1
+        }
+        var seen = Set<String>()
+        return (liked + watching.map(\.title) + finished).filter { seen.insert($0.id).inserted }
+    }
+
+    /// "Recommended for You": related titles of what you've watched lately,
     /// scored by how strongly and how often they're suggested, minus anything you've
     /// already seen or dropped. Built at most every 6 hours.
     func loadRecommendations(force: Bool = false) async {
@@ -145,17 +169,20 @@ extension AppState {
         if !force, let t = recommendationsBuiltAt, Date().timeIntervalSince(t) < 6 * 3600 { return }
         recommendationsBuiltAt = Date()
 
-        // Starting points: loved and liked titles first, then what you've watched lately and
-        // My List. Disliked titles never seed, and pull their relatives down instead.
-        var seenIds = Set<String>()
+        // Disliked titles never seed, and pull their relatives down instead.
         let rated = watch.ratedTitles
         let positive = rated.filter { $0.rating != .dislike }.sorted { $0.rating.rawValue > $1.rating.rawValue }.map(\.title)
         let disliked = rated.filter { $0.rating == .dislike }.map(\.title)
-        let seeds = (positive + watch.continueWatching.map(\.title) + watch.watchHistory.map(\.title) + watch.favorites)
-            .filter { !watch.isDropped($0.id) && watch.rating(for: $0.id) != .dislike && seenIds.insert($0.id).inserted }
+        let seeds = Self.recommendationSeeds(liked: positive, started: watch.continueWatching, finished: watch.watchHistory.map(\.title))
+            .filter { !watch.isDropped($0.id) && watch.rating(for: $0.id) != .dislike }
             .prefix(10)
         let negativeSeeds = Array(disliked.prefix(4))
-        guard !seeds.isEmpty else { return }
+        guard !seeds.isEmpty else {
+            recommendations = []
+            heroPicks = []
+            deriveHeroes()
+            return
+        }
         let watchedIds = Set(watch.watchHistory.map(\.title.id) + watch.history.map(\.title.id) + watch.favorites.map(\.id))
         let watchedNames = Set((watch.watchHistory.map(\.title.name) + watch.history.map(\.title.name)).map(Self.normalizedName))
 
@@ -168,14 +195,20 @@ extension AppState {
             }
         }
         var scores: [String: (meta: Meta, score: Double, because: String, best: Double)] = [:]
-        await withTaskGroup(of: (SavedTitle, [DiscoveryService.Section]).self) { group in
+        // Anime is only suggested to someone who watches it: a live-action show's franchise can
+        // include the anime it came from.
+        var watchesAnime = false
+        await withTaskGroup(of: (SavedTitle, Bool, [DiscoveryService.Section]).self) { group in
             for seed in Array(seeds) + negativeSeeds {
                 group.addTask { @MainActor in
-                    guard let meta = await self.fullMeta(type: seed.type, id: seed.id) else { return (seed, []) }
-                    return (seed, await DiscoveryService.related(to: meta))
+                    guard let meta = await self.fullMeta(type: seed.type, id: seed.id) else { return (seed, false, []) }
+                    let sections = await DiscoveryService.related(to: meta)
+                    // AniList only answers for anime, whatever the addon calls it.
+                    return (seed, meta.isAnimeLike || sections.contains { $0.items.contains { $0.id.hasPrefix("mal:") } }, sections)
                 }
             }
-            for await (seed, sections) in group {
+            for await (seed, isAnime, sections) in group {
+                if isAnime, seeds.contains(seed) { watchesAnime = true }
                 // More recent seeds count a little more; your rating scales it (negative for
                 // titles you didn't like, which aren't in `seeds` and get no recency boost).
                 let recency = seeds.firstIndex(of: seed).map { 1 + 0.5 * Double(seeds.count - $0) / Double(seeds.count) } ?? 1
@@ -195,7 +228,7 @@ extension AppState {
             }
         }
         let built = scores.values
-            .filter { $0.score > 0 }
+            .filter { $0.score > 0 && (watchesAnime || !$0.meta.isAnimeLike) }
             .sorted { $0.score > $1.score }
             .prefix(48)
             .map { Recommendation(meta: $0.meta, because: $0.because) }

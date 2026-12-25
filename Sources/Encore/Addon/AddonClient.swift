@@ -74,16 +74,30 @@ struct AddonClient: Sendable {
         try await get("/manifest.json", as: Manifest.self)
     }
 
+    /// The catalog's first page as it was last time, from the disk cache its replies are kept in.
+    func savedCatalog(_ c: CatalogDef) async -> [Meta]? {
+        guard let url = URL(string: base.absoluteString + Self.catalogPath(c)),
+              let saved = Self.session.configuration.urlCache?.cachedResponse(for: URLRequest(url: url)),
+              (saved.response as? HTTPURLResponse)?.statusCode == 200,
+              let reply = try? JSONDecoder().decode(CatalogResponse.self, from: saved.data) else { return nil }
+        let metas = reply.metas.filter { $0.upstreamError == nil }
+        return metas.isEmpty ? nil : metas
+    }
+
     func catalog(_ c: CatalogDef, search: String? = nil, genre: String? = nil, skip: Int = 0) async throws -> [Meta] {
+        try await Self.realTitles(get(Self.catalogPath(c, search: search, genre: genre, skip: skip), as: CatalogResponse.self).metas)
+    }
+
+    private static func catalogPath(_ c: CatalogDef, search: String? = nil, genre: String? = nil, skip: Int = 0) -> String {
         var extras: [(String, String)] = []
         if let search { extras.append(("search", search)) }
         if let g = genre ?? c.defaultGenre { extras.append(("genre", g)) }
         if skip > 0 { extras.append(("skip", String(skip))) }
-        var path = "/catalog/\(Self.enc(c.type))/\(Self.enc(c.id))"
+        var path = "/catalog/\(enc(c.type))/\(enc(c.id))"
         if !extras.isEmpty {
-            path += "/" + extras.map { "\(Self.enc($0.0))=\(Self.enc($0.1))" }.joined(separator: "&")
+            path += "/" + extras.map { "\(enc($0.0))=\(enc($0.1))" }.joined(separator: "&")
         }
-        return try await Self.realTitles(get(path + ".json", as: CatalogResponse.self).metas)
+        return path + ".json"
     }
 
     /// Drops AIOStreams' error stand-ins; when that leaves nothing, the catalog failed.

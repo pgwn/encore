@@ -9,6 +9,9 @@ struct PagedRow<Item: Identifiable, Content: View>: View {
     let itemWidth: CGFloat
     var spacing: CGFloat = 18
     var verticalPadding: CGFloat = 14
+    /// Builds only the cards on screen, however short the row: for rows that don't change
+    /// while they're being looked at.
+    var lazy = false
     @ViewBuilder let content: (Item) -> Content
 
     @State private var leading: Item.ID?
@@ -30,7 +33,7 @@ struct PagedRow<Item: Identifiable, Content: View>: View {
             // when its items changed while it was scrolled (Upcoming refreshing as an
             // episode airs). Long rows stay lazy.
             Group {
-                if items.count <= Self.eagerLimit {
+                if !lazy, items.count <= Self.eagerLimit {
                     HStack(alignment: .top, spacing: spacing) { cards }
                 } else {
                     LazyHStack(alignment: .top, spacing: spacing) { cards }

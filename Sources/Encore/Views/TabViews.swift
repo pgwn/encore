@@ -196,9 +196,8 @@ struct SavedPoster: View {
         Button { app.open(title) } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack {
-                    PosterFallback(name: title.name)
                     RemoteImage(url: title.poster ?? backupPoster(title.id.hasPrefix("tt") ? title.id : nil), maxPixel: 450,
-                                fallbackURL: title.poster == nil ? nil : backupPoster(title.id.hasPrefix("tt") ? title.id : nil), showsEmpty: false)
+                                fallbackURL: title.poster == nil ? nil : backupPoster(title.id.hasPrefix("tt") ? title.id : nil), emptyTitle: title.name)
                 }
                     .frame(width: Theme.posterWidth, height: Theme.posterHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

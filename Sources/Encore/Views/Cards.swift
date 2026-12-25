@@ -33,9 +33,8 @@ struct PosterCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack {
                     // The title shows if no poster loads at all.
-                    PosterFallback(name: meta.name)
                     RemoteImage(url: meta.poster ?? backupPoster(meta.imdbId), maxPixel: 450,
-                                fallbackURL: meta.poster == nil ? nil : backupPoster(meta.imdbId), showsEmpty: false)
+                                fallbackURL: meta.poster == nil ? nil : backupPoster(meta.imdbId), emptyTitle: meta.name)
                         .frame(width: width, height: height)
                     LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
                     VStack {

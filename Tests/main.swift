@@ -792,6 +792,33 @@ section("Preferred languages") {
     expectEqual(L.removing(L.name("deu"), from: L.adding("deu", to: "")), "", "and all go")
 }
 
+section("New episodes at launch") {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func e(_ id: String, _ hours: Double) -> WatchEntry {
+        WatchEntry(title: SavedTitle(Meta(id: id, type: "series", name: id)), videoId: id + ":1:2", position: 0, duration: 0,
+                   updatedAt: now.addingTimeInterval(hours * 3600))
+    }
+    func ids(_ found: [WatchEntry], _ expected: [WatchEntry]) -> [String] { AppState.outNow(found: found, expected: expected, now: now).map(\.title.id) }
+    expectEqual(ids([e("a", -30)], [e("b", -2), e("c", 5)]), ["a", "b"], "came out while Encore was closed; still to come")
+    expectEqual(ids([e("a", -2)], [e("a", -2)]), ["a"], "known both ways, shown once")
+}
+
+section("What recommendations start from") {
+    func t(_ id: String) -> SavedTitle { SavedTitle(Meta(id: id, type: "series", name: id)) }
+    func e(_ id: String, _ position: Double, episode: Int = 1) -> WatchEntry {
+        WatchEntry(title: t(id), videoId: "\(id):1:\(episode)", season: 1, episode: episode, position: position, duration: 100, updatedAt: .now)
+    }
+    func ids(_ liked: [String], _ started: [WatchEntry], _ finished: [String]) -> [String] {
+        AppState.recommendationSeeds(liked: liked.map(t), started: started, finished: finished.map(t)).map(\.id)
+    }
+    expectEqual(ids([], [], []), [], "nothing watched, nothing to go on")
+    expectEqual(ids([], [e("a", 4)], []), [], "opened and left")
+    expectEqual(ids([], [e("a", 40)], []), ["a"], "partway through")
+    expectEqual(ids([], [e("a", 4, episode: 2)], []), ["a"], "on the second episode")
+    expectEqual(ids([], [e("a", 4)], ["a"]), ["a"], "watched before, started again")
+    expectEqual(ids(["b"], [e("a", 40)], ["a", "c", "b"]), ["b", "a", "c"], "liked first, each once")
+}
+
 section("Saved answers don't stick") {
     expect(ImagePipeline.isFailure(404) && ImagePipeline.isFailure(503), "an error page isn't a picture")
     expect(!ImagePipeline.isFailure(200) && !ImagePipeline.isFailure(301) && !ImagePipeline.isFailure(nil), "pictures, redirects, nothing saved")

@@ -34,7 +34,8 @@ enum LoadState: Equatable {
     case idle, loading, loaded, failed(String)
 }
 
-/// One catalog row; loads its first page the first time it scrolls into view.
+/// One catalog row. Shows its titles from last time straight away, if it has any, until
+/// `refresh` brings the current ones.
 @Observable
 @MainActor
 final class CatalogRowModel: Identifiable {
@@ -56,12 +57,14 @@ final class CatalogRowModel: Identifiable {
         if state == .idle {
             state = .loading
             firstPage = Task { [def] in
+                if let saved = await client.savedCatalog(def) {
+                    items = saved
+                    isFromLastTime = true
+                    state = .loaded
+                    return
+                }
                 do {
                     let metas = try await client.catalog(def)
-                    // The posters a row shows first, prepared before it scrolls into view.
-                    if AppState.current?.playStatus == nil, AppState.current?.playback == nil {
-                        ImagePipeline.shared.prefetch(metas.prefix(10).compactMap(\.poster), maxPixel: 450)
-                    }
                     items = metas
                     state = .loaded
                     reachedEnd = metas.isEmpty
@@ -71,6 +74,29 @@ final class CatalogRowModel: Identifiable {
             }
         }
         await firstPage?.value
+    }
+
+    @ObservationIgnored private var isFromLastTime = false
+    /// Goes up when `refresh` changes the titles: the row starts over, since a lazy one
+    /// scrolled sideways can be left with a gap when its titles change.
+    private(set) var version = 0
+
+    /// Swaps last time's titles for the current ones. If they can't be had, last time's stay.
+    func refresh(_ client: AddonClient) async {
+        guard isFromLastTime else { return }
+        isFromLastTime = false
+        guard let metas = try? await client.catalog(def) else { return }
+        // Not under a moving page. Nor over further pages, if "See All" has loaded some.
+        while ScrollActivity.isScrolling { try? await Task.sleep(for: .milliseconds(200)) }
+        guard state == .loaded, metas != Array(items.prefix(metas.count)) else { return }
+        items = metas
+        reachedEnd = metas.isEmpty
+        version += 1
+    }
+
+    /// The posters the row shows first, decoded before it scrolls into view.
+    func preparePosters() {
+        ImagePipeline.shared.prefetch(items.prefix(10).compactMap(\.poster), maxPixel: 450)
     }
 
     func retry(_ client: AddonClient?, force: Bool = false) {
@@ -228,13 +254,27 @@ final class AppState {
     private static let newEpisodesKey = "encore.newEpisodes"
     private static let isTestRun = ProcessInfo.processInfo.environment["ENCORE_ROUTE"] != nil
 
-    private static func saveNewEpisodes(_ list: [WatchEntry]) {
+    /// Episodes still to come of shows you're caught up on, dated when they air. Kept too, so
+    /// one that came out while Encore was closed is there as soon as it opens.
+    private static let expectedEpisodesKey = "encore.expectedEpisodes"
+
+    static func saveExpectedEpisodes(_ list: [WatchEntry]) { save(list, expectedEpisodesKey) }
+    private static func saveNewEpisodes(_ list: [WatchEntry]) { save(list, newEpisodesKey) }
+
+    private static func save(_ list: [WatchEntry], _ key: String) {
         guard !isTestRun, let data = try? JSONEncoder().encode(list) else { return }
-        UserDefaults.standard.set(data, forKey: newEpisodesKey)
+        UserDefaults.standard.set(data, forKey: key)
     }
 
-    private static func savedNewEpisodes() -> [WatchEntry] {
-        guard let data = UserDefaults.standard.data(forKey: newEpisodesKey) else { return [] }
+    /// The new episodes known at launch: the ones found last time, and the expected ones
+    /// that have come out since.
+    nonisolated static func outNow(found: [WatchEntry], expected: [WatchEntry], now: Date) -> [WatchEntry] {
+        var seen = Set<String>()
+        return (found + expected.filter { $0.updatedAt <= now }).filter { seen.insert($0.videoId).inserted }
+    }
+
+    private static func savedNewEpisodes(_ key: String) -> [WatchEntry] {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
         return (try? JSONDecoder().decode([WatchEntry].self, from: data)) ?? []
     }
 
@@ -293,7 +333,7 @@ final class AppState {
     init() {
         jellyfin = JellyfinSync(settings: settings, watch: watch)
         simkl = SimklSync(settings: settings)
-        newEpisodes = Self.savedNewEpisodes()
+        newEpisodes = Self.outNow(found: Self.savedNewEpisodes(Self.newEpisodesKey), expected: Self.savedNewEpisodes(Self.expectedEpisodesKey), now: .now)
         Self.current = self
         // Anime backdrops: the addon's anime entry stands in for metahub's (BackdropSwap).
         let app = self   // lives as long as Encore does
@@ -407,6 +447,7 @@ final class AppState {
             heroCatalog = []
             rebuildRows()
             connection = .loaded
+            Task { await fillRows() }
             await loadHeroes()
             // The show you were last watching is the likeliest thing to be played next.
             await pullSync()
@@ -473,12 +514,42 @@ final class AppState {
             }
     }
 
-    /// Loads the next few Home rows' first pages ahead of time (they load once each).
-    func prefetchRows(after row: CatalogRowModel, count: Int = 3) {
+    /// Gets the next few Home rows ready to scroll in, posters decoded.
+    func prefetchRows(after row: CatalogRowModel, count: Int = 4) {
         guard playStatus == nil, playback == nil, let client, let i = rows.firstIndex(where: { $0 === row }) else { return }
-        for next in rows.dropFirst(i + 1).prefix(count) where next.state == .idle {
-            Task { await next.loadIfNeeded(client) }
+        for next in rows.dropFirst(i + 1).prefix(count) {
+            Task {
+                await next.loadIfNeeded(client)
+                next.preparePosters()
+            }
         }
+    }
+
+    /// Loads every Home row soon after connecting, top first and a few at a time, so they're
+    /// there before you scroll to them. Their posters are only downloaded: decoded, a long
+    /// Home's would take a lot of memory (`prefetchRows` decodes the ones coming up).
+    private func fillRows() async {
+        guard let client else { return }
+        let attempt = connectAttempt, all = rows
+        @MainActor func each(atOnce: Int, _ work: @escaping @MainActor (CatalogRowModel) async -> Void) async {
+            var next = 0
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<atOnce {
+                    group.addTask { @MainActor in
+                        while next < all.count, attempt == self.connectAttempt {
+                            let row = all[next]
+                            next += 1
+                            // A video starting or playing has the connection to itself.
+                            while self.playStatus != nil || self.playback != nil { try? await Task.sleep(for: .seconds(1)) }
+                            await work(row)
+                        }
+                    }
+                }
+            }
+        }
+        await each(atOnce: 4) { await $0.loadIfNeeded(client) }
+        await each(atOnce: 3) { await $0.refresh(client) }
+        await each(atOnce: 2) { await ImagePipeline.shared.download($0.items.prefix(10).compactMap(\.poster)) }
     }
 
     func row(for def: CatalogDef) -> CatalogRowModel {

@@ -40,6 +40,13 @@ final class ImagePipeline: @unchecked Sendable {
         }
     }
 
+    /// Puts images in the disk cache, one after the other, without decoding them.
+    func download(_ urls: [String]) async {
+        for url in urls.compactMap(URL.init(string:)) where cached(url, maxPixel: 450) == nil {
+            _ = await bytes(url, session)
+        }
+    }
+
     /// Memory-cache hit only; lets a view show its image on the first frame.
     private func cache(for maxPixel: Int) -> NSCache<NSString, NSImage> { maxPixel > 1200 ? large : memory }
 
@@ -215,17 +222,20 @@ struct RemoteImage: View {
     var fallbackURL: String? = nil
     /// Whether to draw a grey box while there's no image (off when something sits underneath).
     var showsEmpty = true
+    /// Shown instead of the grey box: a poster's title.
+    var emptyTitle: String? = nil
 
     @State private var image: NSImage?
 
     init(url: String?, contentMode: ContentMode = .fill, alignment: Alignment = .center, maxPixel: Int = 600,
-         fallbackURL: String? = nil, showsEmpty: Bool = true) {
+         fallbackURL: String? = nil, showsEmpty: Bool = true, emptyTitle: String? = nil) {
         self.url = url
         self.contentMode = contentMode
         self.alignment = alignment
         self.maxPixel = maxPixel
         self.fallbackURL = fallbackURL
         self.showsEmpty = showsEmpty
+        self.emptyTitle = emptyTitle
         _image = State(initialValue: url.flatMap(URL.init(string:)).flatMap { ImagePipeline.shared.cached($0, maxPixel: maxPixel) })
     }
 
@@ -238,6 +248,8 @@ struct RemoteImage: View {
                     .aspectRatio(contentMode: contentMode)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                     .transition(.opacity)
+            } else if let emptyTitle {
+                PosterFallback(name: emptyTitle)
             } else if contentMode == .fill, showsEmpty {
                 Rectangle().fill(Color.white.opacity(0.06))
             }
@@ -253,7 +265,8 @@ struct RemoteImage: View {
                 loaded = await ImagePipeline.shared.image(f, maxPixel: maxPixel)
             }
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+            // Fading in costs a redraw per frame, which shows while the page is moving.
+            if ScrollActivity.isScrolling { image = loaded } else { withAnimation(.easeOut(duration: 0.2)) { image = loaded } }
         }
     }
 }

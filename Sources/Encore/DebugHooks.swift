@@ -227,6 +227,9 @@ enum DebugHooks {
             link.add(to: .main, forMode: .common)
             page.contentView.scroll(to: .zero)
             let start = Date()
+            ScrollActivity.scrolled(for: 6, in: window)
+            let busy = MainBusyMeter()
+            busy.start()
             // ~1500 pt/s for 6 s, driven by the display link's own rhythm.
             while Date().timeIntervalSince(start) < 6 {
                 let y = Date().timeIntervalSince(start) * 1500
@@ -235,7 +238,8 @@ enum DebugHooks {
                 try? await Task.sleep(for: .milliseconds(4))
             }
             link.invalidate()
-            print("[scroll] " + counter.report)
+            busy.stop()
+            print("[scroll] " + counter.report + String(format: " busy=%.0fms", busy.total * 1000))
             fflush(stdout)
         case "revealbench":
             // Jumps down a screen at a time and records how long the main thread stalls
@@ -550,6 +554,15 @@ enum DebugHooks {
                     print("[trailer] snapshot \(img != nil) err=\(String(describing: err))"); fflush(stdout)
                 }
             } else { print("[trailer] no web view"); fflush(stdout) }
+        case "rowsover" where parts.count >= 2:
+            // rowsover:<seconds> prints how many Home rows have something to show, each second.
+            for t in 0..<(Int(parts[1]) ?? 10) {
+                let ready = app.rows.filter { !$0.items.isEmpty }.count
+                let first = app.rows.prefix(4).filter { !$0.items.isEmpty }.count
+                print("[rows] \(t)s since the route began: \(ready)/\(app.rows.count) ready, first four: \(first)")
+                try? await Task.sleep(for: .seconds(1))
+            }
+            fflush(stdout)
         case "rowstates":
             let failed = app.rows.filter { if case .failed = $0.state { return true }; return false }
             let loaded = app.rows.filter { $0.state == .loaded }.count

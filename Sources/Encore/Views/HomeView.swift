@@ -356,11 +356,12 @@ struct CatalogRowView: View {
                     .padding(.horizontal, Theme.gutter)
                     .frame(height: Theme.posterRowHeight, alignment: .leading)
             case _ where !row.items.isEmpty:
-                let items = Array(row.items.prefix(40))
-                PagedRow(items: items, itemWidth: Theme.posterWidth) { meta in
-                    let i = items.firstIndex { $0.id == meta.id } ?? 99
-                    PosterCard(meta: meta, rank: ranked && i < 10 ? i + 1 : nil)
+                let ranks = ranked ? Dictionary(row.items.prefix(10).enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: { a, _ in a }) : [:]
+                PagedRow(items: Array(row.items.prefix(40)), itemWidth: Theme.posterWidth, lazy: true) { meta in
+                    PosterCard(meta: meta, rank: ranks[meta.id])
                 }
+                .id(row.version)
+                .frame(height: Theme.posterRowHeight)
             default:
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 18) {

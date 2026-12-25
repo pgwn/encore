@@ -184,12 +184,13 @@ enum DiscoveryService {
 
         let values = all.map(sparqlString).joined(separator: " ")
         let details = """
-        SELECT ?imdb (MIN(?date) AS ?d) (SAMPLE(?label) AS ?title)
+        SELECT ?imdb (MIN(?date) AS ?d) (SAMPLE(?label) AS ?title) (SAMPLE(?m) AS ?mal)
                (GROUP_CONCAT(DISTINCT STRAFTER(STR(?t), "entity/")) AS ?types) WHERE {
           VALUES ?imdb { \(values) }
           ?work wdt:P345 ?imdb.
           OPTIONAL { ?work wdt:P577 ?date }
           OPTIONAL { ?work wdt:P31 ?t }
+          OPTIONAL { ?work wdt:P4086 ?m }
           OPTIONAL { ?work rdfs:label ?label FILTER(LANG(?label) = "en") }
         } GROUP BY ?imdb
         """
@@ -637,7 +638,11 @@ enum DiscoveryService {
     }
 
     private static let seriesTypes: Set<String> = ["Q5398426", "Q581714", "Q63952888", "Q1259759", "Q526877", "Q117467246"]
-    private static let skipTypes: Set<String> = ["Q21191270", "Q3464665", "Q7889", "Q193977", "Q1261214"] // episodes, seasons, games, music videos, TV specials
+    private static let skipTypes: Set<String> = ["Q21191270", "Q1983062", "Q102364578", "Q3464665", "Q7889", "Q193977", "Q1261214"] // episodes, seasons, games, music videos, TV specials
+
+    /// Wikidata's kinds of anime: series, films, specials, OVAs, ONAs and their seasons.
+    private static let animeTypes: Set<String> = ["Q1107", "Q63952888", "Q20650540", "Q104775758", "Q220898", "Q113687694",
+                                                  "Q1047299", "Q113671041", "Q100269041"]
 
     private static func metaFromRow(_ row: [String: String]) -> Meta? {
         guard let imdb = row["imdb"], let title = row["title"] else { return nil }
@@ -645,9 +650,12 @@ enum DiscoveryService {
         guard types.isDisjoint(with: skipTypes) else { return nil }
         let type = types.isDisjoint(with: seriesTypes) ? "movie" : "series"
         // Wikidata has no artwork; metahub serves posters by IMDb id (as Cinemeta does).
-        return Meta(id: imdb, type: type, name: title,
+        var meta = Meta(id: imdb, type: type, name: title,
                     poster: "https://images.metahub.space/poster/medium/\(imdb)/img",
                     releaseInfo: row["d"].map { String($0.prefix(4)) })
+        // Some are filed as plain animated films, but have a MyAnimeList id.
+        if row["mal"] != nil || !types.isDisjoint(with: animeTypes) { meta.genres = ["Anime"] }
+        return meta
     }
 
     private static func anilist<T: Decodable>(_ query: String, _ variables: [String: Any]) async -> T? {

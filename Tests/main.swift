@@ -659,6 +659,40 @@ section("Episode air dates") {
     expectEqual(fixed, ["tt1:1:9": parseISODate("2026-12-04T14:30:00Z")!], "only the wrong time, within two days, in that season")
 }
 
+section("A split season's second half") {
+    func ep(_ id: String, _ released: String?) -> Video {
+        let p = id.split(separator: ":")
+        return decode(#"{"id":"\#(id)","season":\#(p[1]),"episode":\#(p[2])"# + (released.map { #","released":"\#($0)"}"# } ?? "}"))
+    }
+    let listed = [ep("tt1:3:12", "2026-12-18T14:00:00Z"), ep("tt1:3:13", "2027-04-02T14:00:00Z"), ep("tt1:3:14", "2027-04-09T14:00:00Z")]
+    expect(DiscoveryService.isAlreadyListed([ep("tt1:4:1", "2027-04-02T11:00:00Z"), ep("tt1:4:2", "2027-04-09T11:00:00Z")], in: listed),
+           "season 3's second half isn't a season 4")
+    expect(!DiscoveryService.isAlreadyListed([ep("tt1:4:1", "2027-10-01T11:00:00Z"), ep("tt1:4:2", "2027-10-08T11:00:00Z")], in: listed), "a real new season is")
+    expect(!DiscoveryService.isAlreadyListed([ep("tt1:4:1", nil)], in: listed), "no dates: nothing to go by")
+    expect(!DiscoveryService.isAlreadyListed([ep("tt1:4:1", "2027-04-02T11:00:00Z"), ep("tt1:4:2", "2027-04-02T11:00:00Z"), ep("tt1:4:3", "2027-04-02T11:00:00Z")], in: listed),
+           "several on one day don't all match the same episode")
+}
+
+section("Saved air schedules") {
+    let name = "encore-tests-air", defaults = UserDefaults(suiteName: name)!
+    defaults.removePersistentDomain(forName: name)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let e = AirSchedules.Entry(seasons: [1: [12: now]], asked: [1], at: now)
+    expect(e.answers([1], now: now.addingTimeInterval(3600)), "an hour old: used")
+    expect(!e.answers([1], now: now.addingTimeInterval(7 * 3600)), "seven hours old: asked again")
+    expect(!e.answers([1, 2], now: now), "a season not asked about")
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var kept: AirSchedules.Entry?
+    Task.detached {
+        await AirSchedules(defaults: UserDefaults(suiteName: name)).save(e, for: "tt1")
+        kept = await AirSchedules(defaults: UserDefaults(suiteName: name)).entry("tt1")
+        done.signal()
+    }
+    expect(done.wait(timeout: .now() + 5) == .success, "saving finishes")
+    expectEqual(kept?.seasons, [1: [12: now]], "still there after a restart")
+    defaults.removePersistentDomain(forName: name)
+}
+
 section("AIOStreams error stand-ins") {
     var stub = Meta(id: "x", type: "movie", name: "[❌] AIOMetadata")
     stub.description = "429 - Too Many Requests"

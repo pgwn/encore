@@ -20,14 +20,18 @@ extension AppState {
         var expected: [WatchEntry] = []
         var scheduled: [UpcomingEpisode] = []
         var unavailable = Set<String>()
+        var rough = false
         let window = Self.calendarWindow(now: Date())
-        struct Found { var next: UpcomingEpisode?; var fresh: WatchEntry?; var expected: WatchEntry?; var scheduled: [UpcomingEpisode] = []; var failed: String? }
+        struct Found { var next: UpcomingEpisode?; var fresh: WatchEntry?; var expected: WatchEntry?; var scheduled: [UpcomingEpisode] = []; var failed: String?; var rough = false }
         await withTaskGroup(of: Found.self) { group in
             for title in followed {
                 group.addTask { @MainActor in
                     guard let meta = await self.fullMeta(type: title.type, id: title.id, mustBeFresh: true) else { return Found(failed: title.id) }
                     let now = Date()
-                    let newEpisode = self.newEpisode(of: meta, now: now)
+                    // One that's known to be out stays out when only a rough time is to be had.
+                    let rough = self.roughTimes.contains(title.id)
+                    let known = rough ? self.newEpisodes.first { $0.title.id == title.id } : nil
+                    let newEpisode = self.newEpisode(of: meta, now: now) ?? known
                     if let newEpisode { self.showNewEpisode(newEpisode) }
                     let regular = meta.videos.filter { ($0.season ?? 1) > 0 }
                     let next = regular
@@ -37,14 +41,14 @@ extension AppState {
                     // Upcoming is for shows you're caught up on: one you're behind on goes
                     // on from Continue Watching instead (the calendar still has them all).
                     let caughtUp = self.nextToWatch(in: meta).map { !$0.hasAired(now: now) } ?? true
-                    let upNext = caughtUp ? next : nil
+                    let upNext = caughtUp && next?.id != known?.videoId ? next : nil
                     let expected = upNext?.released.flatMap { self.newEpisode(of: meta, now: $0.addingTimeInterval(1)) }
-                    guard upNext != nil || !inWindow.isEmpty else { return Found(fresh: newEpisode) }
+                    guard upNext != nil || !inWindow.isEmpty else { return Found(fresh: newEpisode, rough: rough) }
                     let lengths = await DiscoveryService.episodeDetails(for: meta)
                     func item(_ v: Video) -> UpcomingEpisode {
                         UpcomingEpisode(meta: meta, video: v, runtime: lengths.minutes(season: v.season, episode: v.episode))
                     }
-                    return Found(next: upNext.map(item), fresh: newEpisode, expected: expected, scheduled: inWindow.map(item))
+                    return Found(next: upNext.map(item), fresh: newEpisode, expected: expected, scheduled: inWindow.map(item), rough: rough)
                 }
             }
             for await f in group {
@@ -53,16 +57,22 @@ extension AppState {
                 if let n = f.expected { expected.append(n) }
                 scheduled += f.scheduled
                 if let id = f.failed { unavailable.insert(id) }
+                if f.rough { rough = true }
             }
         }
         // Titles that couldn't be looked up keep what they had, and it's tried again soon.
-        if unavailable.isEmpty {
+        if unavailable.isEmpty && !rough {
             Self.saveExpectedEpisodes(expected)
+            upcomingRetries = 0
         } else {
             found += upcoming.filter { unavailable.contains($0.meta.id) }
             fresh += newEpisodes.filter { unavailable.contains($0.title.id) }
             scheduled += calendar.filter { unavailable.contains($0.meta.id) }
             upcomingCheckedAt = Date().addingTimeInterval(-28 * 60)
+            upcomingRetries += 1
+            if upcomingRetries <= 3 {
+                Task { try? await Task.sleep(for: .seconds(125)); await loadUpcoming() }
+            }
         }
         // The same show can be followed under two ids (an IMDb one and an anime one) that
         // lead to the same episodes: each episode counts once.

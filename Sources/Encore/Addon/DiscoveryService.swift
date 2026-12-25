@@ -377,19 +377,61 @@ enum DiscoveryService {
     /// `complete` is false when ARM or AniList couldn't be asked.
     static func animeAirTimes(for meta: Meta, now: Date = .now) async -> (times: [String: Date], complete: Bool) {
         guard meta.isSeriesLike, let imdb = meta.imdbId, meta.id.hasPrefix("tt") else { return ([:], true) }
-        let current = Set(meta.videos.compactMap { v -> Int? in
-            guard let s = v.season, s > 0, let r = v.released, r > now.addingTimeInterval(-14 * 86400) else { return nil }
-            return s
-        })
+        let current = currentSeasons(meta, now: now)
         guard !current.isEmpty else { return ([:], true) }
+        if let saved = await airSchedules.entry(imdb), saved.answers(current, now: now) {
+            return (corrected(meta, by: saved), true)
+        }
         guard let seasons = await animeSeasons(imdb: imdb) else { return ([:], false) }
-        var out: [String: Date] = [:]
+        var found = AirSchedules.Entry(seasons: [:], asked: current, at: now)
         var complete = true
         for (season, mal) in seasons where current.contains(season) {
             guard let schedule = await airingSchedule(mal: mal) else { complete = false; continue }
-            out.merge(correctedAirTimes(videos: meta.videos, season: season, schedule: schedule)) { a, _ in a }
+            found.seasons[season] = schedule
         }
-        return (out, complete)
+        if complete { await airSchedules.save(found, for: imdb) }
+        return (corrected(meta, by: found), complete)
+    }
+
+    /// The air times known from last time, however old, for when they can't be asked for now.
+    /// Nil when this show's current seasons weren't looked up before.
+    static func savedAirTimes(for meta: Meta, now: Date = .now) async -> [String: Date]? {
+        guard meta.id.hasPrefix("tt"), let imdb = meta.imdbId, let saved = await airSchedules.entry(imdb),
+              currentSeasons(meta, now: now).isSubset(of: saved.asked) else { return nil }
+        return corrected(meta, by: saved)
+    }
+
+    private static let airSchedules = AirSchedules(
+        defaults: ProcessInfo.processInfo.environment["ENCORE_ROUTE"] == nil ? .standard : nil)
+
+    /// Seasons with an episode in the last two weeks or still to come.
+    private static func currentSeasons(_ meta: Meta, now: Date) -> Set<Int> {
+        Set(meta.videos.compactMap { v -> Int? in
+            guard let s = v.season, s > 0, let r = v.released, r > now.addingTimeInterval(-14 * 86400) else { return nil }
+            return s
+        })
+    }
+
+    private static func corrected(_ meta: Meta, by entry: AirSchedules.Entry) -> [String: Date] {
+        entry.seasons.reduce(into: [:]) { out, s in
+            out.merge(correctedAirTimes(videos: meta.videos, season: s.key, schedule: s.value)) { a, _ in a }
+        }
+    }
+
+    /// Whether a season from the anime databases is already listed under another number: they
+    /// count the second half of a split season as one of its own (The Apothecary Diaries:
+    /// Season 3 Part 2 is "season 4" there, and episodes 13 to 24 of season 3 here). It is
+    /// when most of its dated episodes air within a day of a listed one, one for one.
+    static func isAlreadyListed(_ season: [Video], in listed: [Video]) -> Bool {
+        let dates = season.compactMap(\.released)
+        guard !dates.isEmpty else { return false }
+        var left = listed.filter { ($0.season ?? 1) > 0 }.compactMap(\.released)
+        var matched = 0
+        for d in dates {
+            guard let i = left.firstIndex(where: { abs($0.timeIntervalSince(d)) <= 86400 }) else { continue }
+            left.remove(at: i); matched += 1
+        }
+        return matched * 2 > dates.count
     }
 
     /// The schedule's times for one season's episodes, where they differ from the listed

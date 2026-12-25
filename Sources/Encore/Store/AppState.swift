@@ -303,6 +303,11 @@ final class AppState {
         }
     }
     @ObservationIgnored var upcomingCheckedAt: Date?
+    /// Times in a row Upcoming was looked up without getting everything.
+    @ObservationIgnored var upcomingRetries = 0
+    /// Shows whose real air times couldn't be asked for and aren't known from before: the
+    /// listed ones can be hours off.
+    @ObservationIgnored var roughTimes = Set<String>()
     /// Titles picked from what you've watched, best first.
     var recommendations: [Recommendation] = []
     @ObservationIgnored var recommendationsBuiltAt: Date?
@@ -711,7 +716,11 @@ final class AppState {
             var (merged, seasoned) = await addingMissingAnimeSeasons(base)
             // Anime episodes' real broadcast times; the details shouldn't wait long for them.
             let found = merged
-            let (airTimes, timed) = await withinTime(3, fallback: ([String: Date](), false)) { await DiscoveryService.animeAirTimes(for: found) }
+            // Without an answer, the ones from last time stand in for the listed times.
+            let known = await DiscoveryService.savedAirTimes(for: found)
+            let (fresh, timed) = await withinTime(3, fallback: ([String: Date](), false)) { await DiscoveryService.animeAirTimes(for: found) }
+            let airTimes = timed ? fresh : (known ?? [:]).merging(fresh) { _, new in new }
+            if timed || known != nil { roughTimes.remove(id) } else { roughTimes.insert(id) }
             for i in merged.videos.indices { if let t = airTimes[merged.videos[i].id] { merged.videos[i].released = t } }
             let complete = seasoned && timed
             // A season or the air times didn't come: kept for two minutes instead of an hour,
@@ -758,7 +767,9 @@ final class AppState {
         }
         var added: [Video] = []
         for season in entries.keys.sorted() {
-            for v in entries[season]!.videos where (v.season ?? 1) > 0 {
+            let episodes = entries[season]!.videos.filter { ($0.season ?? 1) > 0 }
+            guard !DiscoveryService.isAlreadyListed(episodes, in: meta.videos) else { continue }
+            for v in episodes {
                 var ep = v
                 ep.season = season
                 if let e = v.episode { ep.id = "\(imdb):\(season):\(e)" }

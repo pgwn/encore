@@ -56,7 +56,7 @@ final class ImagePipeline: @unchecked Sendable {
                 // An anime's metahub backdrop is swapped for its anime entry's (cached
                 // under the original URL, so every screen asking for it gets the swap).
                 guard let source = await BackdropSwap.shared.source(for: url),
-                      let (data, _) = try? await session.data(from: source) else { return nil }
+                      let data = await self.bytes(source, session) else { return nil }
                 return Self.downsample(data, maxPixel: maxPixel)
             }
         }
@@ -68,6 +68,92 @@ final class ImagePipeline: @unchecked Sendable {
             cache(for: maxPixel).setObject(img, forKey: k as NSString, cost: cost)
         }
         return img
+    }
+
+    /// The saved copy if there is one, but never a saved "not found": an episode's still is
+    /// often asked for weeks before it exists, and the old answer would hide it for good.
+    private func bytes(_ url: URL, _ session: URLSession) async -> Data? {
+        let k = url.absoluteString
+        guard !missedRecently(k) else { return nil }
+        let savedResponse = URLCache.shared.cachedResponse(for: URLRequest(url: url))?.response as? HTTPURLResponse
+        let saved = savedResponse?.statusCode
+        let savedFailure = Self.isFailure(saved)
+        guard var (data, response) = try? await session.data(for: Self.request(url, fresh: savedFailure)) else { return nil }
+        // A saved redirect can lead to a saved "not found".
+        if !savedFailure, saved != nil, Self.isFailure((response as? HTTPURLResponse)?.statusCode) {
+            guard let again = try? await session.data(for: Self.request(url, fresh: true)) else { return nil }
+            (data, response) = again
+        }
+        guard !Self.isFailure((response as? HTTPURLResponse)?.statusCode) else { noteMissed(k); return nil }
+        if let savedResponse, !savedFailure,
+           Self.isOutdated(url, savedAt: savedResponse.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate)) {
+            refresh(url)
+        }
+        return data
+    }
+
+    // MARK: Newer pictures
+
+    /// Metahub gives a title's artwork one address for good, so a new poster replaces the old
+    /// one there. The other sites give a new picture a new address.
+    static func isOutdated(_ url: URL, savedAt: Date?, now: Date = .now) -> Bool {
+        guard let host = url.host(), host == "metahub.space" || host.hasSuffix(".metahub.space") else { return false }
+        return savedAt.map { now.timeIntervalSince($0) > 7 * 86400 } ?? true
+    }
+
+    static func httpDate(_ s: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f.date(from: s)
+    }
+
+    /// Two at a time, so pictures being waited for go first. It has no cache of its own: a
+    /// failed answer mustn't replace the good picture that's saved.
+    private let refresher: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: cfg)
+    }()
+    private var refreshed: Set<String> = []
+
+    /// Saves what's there now, for the next time the picture is loaded. Asked once per launch.
+    private func refresh(_ url: URL) {
+        lock.lock()
+        let isNew = refreshed.insert(url.absoluteString).inserted
+        lock.unlock()
+        guard isNew else { return }
+        Task.detached(priority: .utility) { [refresher] in
+            guard let (data, response) = try? await refresher.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let picture = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(picture) > 0 else { return }
+            URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: data), for: URLRequest(url: url))
+        }
+    }
+
+    static func isFailure(_ status: Int?) -> Bool { status.map { $0 >= 400 } ?? false }
+
+    private static func request(_ url: URL, fresh: Bool) -> URLRequest {
+        URLRequest(url: url, cachePolicy: fresh ? .reloadIgnoringLocalCacheData : .returnCacheDataElseLoad)
+    }
+
+    /// Images the server said it doesn't have, and when: not asked for again for a while, or
+    /// every scroll past them would.
+    private var missed: [String: Date] = [:]
+    static let missedFor: TimeInterval = 600
+
+    private func missedRecently(_ k: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return missed[k].map { Date().timeIntervalSince($0) < Self.missedFor } ?? false
+    }
+
+    private func noteMissed(_ k: String) {
+        lock.lock()
+        missed[k] = Date()
+        lock.unlock()
     }
 
     /// The request already running for this image, or a new one (true: the caller started it).

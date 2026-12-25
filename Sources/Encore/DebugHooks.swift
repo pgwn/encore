@@ -72,6 +72,21 @@ enum DebugHooks {
         switch parts.first {
         case "tab":
             if let t = Tab.allCases.first(where: { $0.rawValue.lowercased() == parts[1] }) { app.tab = t }
+        case "settings" where parts.count >= 2:
+            if let s = SettingsSection.allCases.first(where: { $0.rawValue.lowercased() == parts[1] }) { app.settingsSection = s }
+            app.openSettings()
+        case "menus":
+            for item in NSApp.mainMenu?.items ?? [] {
+                print("[menu] \(item.title): " + (item.submenu?.items.map { "\($0.title)[\($0.keyEquivalent)]" }.joined(separator: " | ") ?? ""))
+            }
+            fflush(stdout)
+        case "menu" where parts.count >= 3:
+            // menu:<menu>:<item> picks it as a click would.
+            if let menu = NSApp.mainMenu?.items.first(where: { $0.title == parts[1] })?.submenu {
+                menu.update()
+                let i = menu.indexOfItem(withTitle: parts[2])
+                if i >= 0 { menu.performActionForItem(at: i) } else { print("[menu] no \(parts[2])"); fflush(stdout) }
+            }
         case "skipconnecting": app.skipConnecting()
         case "stopplaying": app.playback = nil
         case "calendar":

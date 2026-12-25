@@ -17,6 +17,10 @@ actor BackdropSwap {
     private var known: [String: String]
     private var running: [String: Task<String?, Never>] = [:]
     private static let storeKey = "animeBackdrops"
+    /// When each "keep metahub's" was last confirmed: ARM can take a while to list a new anime.
+    private var confirmed: [String: Double]
+    private static let confirmedKey = "animeBackdropsConfirmed"
+    static let confirmedFor: TimeInterval = 3 * 86400
     /// The addon's entries to ask for an anime's backdrop, in order.
     static let entryTypes = ["anime", "movie", "series"]
     /// An anime whose anime-entry backdrop couldn't be fetched (not kept).
@@ -24,6 +28,12 @@ actor BackdropSwap {
 
     private init() {
         known = UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String] ?? [:]
+        confirmed = UserDefaults.standard.dictionary(forKey: Self.confirmedKey) as? [String: Double] ?? [:]
+    }
+
+    /// Whether a saved answer should be asked for again.
+    nonisolated static func isDue(_ answer: String, confirmedAt: Double?, now: Date = .now) -> Bool {
+        answer.isEmpty && now.timeIntervalSince1970 - (confirmedAt ?? 0) > confirmedFor
     }
 
     func setLookup(_ f: @escaping @Sendable (Int) async -> String?) { lookup = f }
@@ -45,6 +55,14 @@ actor BackdropSwap {
         let swap: String?
         if let k = known[imdb] {
             swap = k
+            // Asked behind the picture; a new answer counts from the next load.
+            if Self.isDue(k, confirmedAt: confirmed[imdb]), running[imdb] == nil {
+                running[imdb] = Task {
+                    let answer = await self.resolve(imdb)
+                    self.running[imdb] = nil
+                    return answer
+                }
+            }
         } else if let t = running[imdb] {
             swap = await t.value
         } else {
@@ -77,6 +95,8 @@ actor BackdropSwap {
 
     private func remember(_ imdb: String, _ value: String) {
         known[imdb] = value
+        confirmed[imdb] = value.isEmpty ? Date.now.timeIntervalSince1970 : nil
         UserDefaults.standard.set(known, forKey: Self.storeKey)
+        UserDefaults.standard.set(confirmed, forKey: Self.confirmedKey)
     }
 }

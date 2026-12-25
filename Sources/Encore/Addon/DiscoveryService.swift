@@ -298,9 +298,10 @@ enum DiscoveryService {
 
     /// For an anime with an IMDb id: each TV season's MyAnimeList id (season → MAL),
     /// from ARM. Anime databases keep every season as its own entry.
-    static func animeSeasons(imdb: String) async -> [Int: Int] {
+    /// Nil when ARM couldn't be asked.
+    static func animeSeasons(imdb: String) async -> [Int: Int]? {
         guard let data = await armData(imdb: imdb),
-              let entries = try? JSONDecoder().decode(LossyArray<ARMSeasonEntry>.self, from: data).items else { return [:] }
+              let entries = try? JSONDecoder().decode(LossyArray<ARMSeasonEntry>.self, from: data).items else { return nil }
         var out: [Int: Int] = [:]
         for e in entries where (e.media ?? "TV") == "TV" {
             if let s = e.tvdbSeason, s > 0, let mal = e.myanimelist, out[s] == nil { out[s] = mal }
@@ -372,20 +373,22 @@ enum DiscoveryService {
     /// late), so an episode that's out showed as coming soon. Only seasons with an episode
     /// in the last two weeks or still to come are looked up. Whether it's anime at all is
     /// ARM's call: the addon's genres often don't say (Firefly Wedding: History, Romance).
-    static func animeAirTimes(for meta: Meta, now: Date = .now) async -> [String: Date] {
-        guard meta.isSeriesLike, let imdb = meta.imdbId, meta.id.hasPrefix("tt") else { return [:] }
+    /// `complete` is false when ARM or AniList couldn't be asked.
+    static func animeAirTimes(for meta: Meta, now: Date = .now) async -> (times: [String: Date], complete: Bool) {
+        guard meta.isSeriesLike, let imdb = meta.imdbId, meta.id.hasPrefix("tt") else { return ([:], true) }
         let current = Set(meta.videos.compactMap { v -> Int? in
             guard let s = v.season, s > 0, let r = v.released, r > now.addingTimeInterval(-14 * 86400) else { return nil }
             return s
         })
-        guard !current.isEmpty else { return [:] }
-        let seasons = await animeSeasons(imdb: imdb).filter { current.contains($0.key) }
+        guard !current.isEmpty else { return ([:], true) }
+        guard let seasons = await animeSeasons(imdb: imdb) else { return ([:], false) }
         var out: [String: Date] = [:]
-        for (season, mal) in seasons {
-            let schedule = await airingSchedule(mal: mal)
+        var complete = true
+        for (season, mal) in seasons where current.contains(season) {
+            guard let schedule = await airingSchedule(mal: mal) else { complete = false; continue }
             out.merge(correctedAirTimes(videos: meta.videos, season: season, schedule: schedule)) { a, _ in a }
         }
-        return out
+        return (out, complete)
     }
 
     /// The schedule's times for one season's episodes, where they differ from the listed
@@ -420,12 +423,13 @@ enum DiscoveryService {
         func set(_ mal: Int, _ v: [Int: Date]) { store[mal] = (v, Date()) }
     }
 
-    /// Episode number → broadcast time, for one AniList entry (by MAL id).
-    private static func airingSchedule(mal: Int) async -> [Int: Date] {
+    /// Episode number → broadcast time, for one AniList entry (by MAL id). Nil when AniList
+    /// didn't answer, or was asked too often.
+    private static func airingSchedule(mal: Int) async -> [Int: Date]? {
         if let hit = await scheduleCache.get(mal) { return hit }
         let query = "query ($mal: Int) { Media(idMal: $mal, type: ANIME) { airingSchedule(perPage: 100) { nodes { episode airingAt } } } }"
-        guard let r: AniListSchedule = await anilist(query, ["mal": mal]),
-              let nodes = r.data?.Media?.airingSchedule?.nodes else { return [:] }
+        guard let r: AniListSchedule = await anilist(query, ["mal": mal]), let answer = r.data else { return nil }
+        let nodes = answer.Media?.airingSchedule?.nodes ?? []
         var schedule: [Int: Date] = [:]
         for n in nodes { schedule[n.episode] = Date(timeIntervalSince1970: n.airingAt) }
         await scheduleCache.set(mal, schedule)

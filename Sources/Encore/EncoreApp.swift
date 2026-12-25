@@ -30,12 +30,15 @@ struct EncoreApp: App {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { Task { await app.updater.check(userInitiated: true) } }
             }
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { app.openSettings() }.keyboardShortcut(",")
+            }
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Go") {
                 Button("Home") { app.tab = .home }.keyboardShortcut("1")
                 Button("Library") { app.tab = .library }.keyboardShortcut("2")
                 Button("Search") { app.tab = .search }.keyboardShortcut("f")
-                Button("Settings") { app.tab = .settings }.keyboardShortcut(",")
+                Button("Settings") { app.openSettings() }
                 Divider()
                 Button("Reload Addon") { Task { await app.connect() } }.keyboardShortcut("r")
                 Divider()

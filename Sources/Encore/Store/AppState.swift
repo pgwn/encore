@@ -167,6 +167,7 @@ final class AppState {
 
     var tab: Tab = .home { didSet { if tab != oldValue { routes = [] } } }
     var routes: [Route] = []
+    var settingsSection: SettingsSection = .addon
     var playback: PlaybackRequest?
     var playStatus: PlayStatus?
     var picker: PickerTarget?
@@ -429,7 +430,18 @@ final class AppState {
 
     func skipConnecting() {
         skippedConnecting = true
+        settingsSection = .addon
         tab = .settings
+    }
+
+    /// From the menu bar: over whatever page is open, and without an addon too.
+    func openSettings() {
+        if manifest == nil { skippedConnecting = true }
+        routes = []
+        tab = .settings
+        guard let main = NSApp.windows.first(where: { $0.title == "Encore" && ($0.isVisible || $0.isMiniaturized) }) else { return }
+        if main.isMiniaturized { main.deminiaturize(nil) }
+        main.makeKeyAndOrderFront(nil)
     }
 
     /// Every browsable catalog, in the user's chosen order.
@@ -625,12 +637,13 @@ final class AppState {
             if let t = await title { full.name = t }
             let base = preview?.merged(with: full) ?? full
             partialMeta[id] = base
-            var (merged, complete) = await addingMissingAnimeSeasons(base)
+            var (merged, seasoned) = await addingMissingAnimeSeasons(base)
             // Anime episodes' real broadcast times; the details shouldn't wait long for them.
             let found = merged
-            let airTimes = await withinTime(3, fallback: [String: Date]()) { await DiscoveryService.animeAirTimes(for: found) }
+            let (airTimes, timed) = await withinTime(3, fallback: ([String: Date](), false)) { await DiscoveryService.animeAirTimes(for: found) }
             for i in merged.videos.indices { if let t = airTimes[merged.videos[i].id] { merged.videos[i].released = t } }
-            // A season that didn't come in time: kept for two minutes instead of an hour,
+            let complete = seasoned && timed
+            // A season or the air times didn't come: kept for two minutes instead of an hour,
             // so it's asked for again soon (the addon will usually have it ready by then).
             metaCache[id] = (merged, complete ? Date() : Date().addingTimeInterval(-3600 + 120))
             return merged
@@ -650,16 +663,19 @@ final class AppState {
         guard meta.isSeriesLike, let imdb = meta.imdbId, meta.id.hasPrefix("tt"), let client,
               meta.isAnimeLike || meta.genres.contains(where: { $0.lowercased() == "animation" }) else { return (meta, true) }
         let have = Set(meta.videos.compactMap(\.season))
-        let missing = await DiscoveryService.animeSeasons(imdb: imdb).filter { !have.contains($0.key) }
+        guard let seasons = await DiscoveryService.animeSeasons(imdb: imdb) else { return (meta, false) }
+        let missing = seasons.filter { !have.contains($0.key) }
         guard !missing.isEmpty else { return (meta, true) }
         var entries: [Int: Meta] = [:]
         var complete = true
         await withTaskGroup(of: (Int, Meta?, Bool).self) { group in
             for (season, mal) in missing {
                 group.addTask {
-                    // nil, false: it didn't answer in time; nil, true: it answered, with nothing.
+                    // nil, false: it failed or didn't answer in time; nil, true: it answered, with nothing.
                     let r: (Meta?, Bool) = await withinTime(Self.seasonWait, fallback: (nil, false)) {
-                        ((try? await client.meta(type: "anime", id: "mal:\(mal)")) ?? nil, true)
+                        do { return (try await client.meta(type: "anime", id: "mal:\(mal)"), true) }
+                        catch AddonError.http(404, _) { return (nil, true) }
+                        catch { return (nil, false) }
                     }
                     return (season, r.0, r.1)
                 }

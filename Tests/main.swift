@@ -780,6 +780,37 @@ section("DiskStore") {
     }
 }
 
+section("Preferred languages") {
+    typealias L = PreferredLanguages
+    expectEqual(L.names(in: "en,eng").count, 1, "two codes, one language")
+    expectEqual(L.names(in: "").count, 0, "none")
+    expectEqual(L.names(in: "xx, jpn").first, "xx", "an unknown code is kept as it is")
+    expectEqual(L.adding("jpn", to: "en,eng"), "en,eng,jpn,ja", "added last, with its other spellings")
+    expectEqual(L.adding("eng", to: "en"), "en", "already there")
+    expectEqual(L.removing(L.name("en"), from: "en, jpn,eng"), "jpn", "every spelling goes")
+    expectEqual(L.names(in: L.adding("deu", to: "")).count, 1, "German's spellings are one language")
+    expectEqual(L.removing(L.name("deu"), from: L.adding("deu", to: "")), "", "and all go")
+}
+
+section("Saved answers don't stick") {
+    expect(ImagePipeline.isFailure(404) && ImagePipeline.isFailure(503), "an error page isn't a picture")
+    expect(!ImagePipeline.isFailure(200) && !ImagePipeline.isFailure(301) && !ImagePipeline.isFailure(nil), "pictures, redirects, nothing saved")
+    let poster = URL(string: "https://live.metahub.space/poster/medium/tt1/img")!, tvdb = URL(string: "https://artworks.thetvdb.com/a.jpg")!
+    let saved = ImagePipeline.httpDate("Tue, 01 Dec 2026 10:00:00 GMT")
+    expectEqual(saved?.timeIntervalSince1970, 1_796_119_200, "HTTP date")
+    let day = 86400.0
+    expect(!ImagePipeline.isOutdated(poster, savedAt: saved, now: saved! + 6 * day), "under a week old")
+    expect(ImagePipeline.isOutdated(poster, savedAt: saved, now: saved! + 8 * day), "over a week old")
+    expect(ImagePipeline.isOutdated(poster, savedAt: nil), "age not known")
+    expect(!ImagePipeline.isOutdated(tvdb, savedAt: saved, now: saved! + 99 * day), "an address that never gets a new picture")
+    expect(!ImagePipeline.isOutdated(URL(string: "https://notmetahub.space/a")!, savedAt: nil), "another site")
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    expect(BackdropSwap.isDue("", confirmedAt: nil, now: now), "not anime, saved before dates were")
+    expect(!BackdropSwap.isDue("", confirmedAt: 1_800_000_000 - 2 * day, now: now), "confirmed two days ago")
+    expect(BackdropSwap.isDue("", confirmedAt: 1_800_000_000 - 4 * day, now: now), "confirmed four days ago")
+    expect(!BackdropSwap.isDue("https://x/a.jpg", confirmedAt: nil, now: now), "an anime's backdrop is kept")
+}
+
 MainActor.assumeIsolated { watchStoreChecks() }
 
 print(failures == 0 ? "\nAll \(checks) checks passed." : "\n\(failures) of \(checks) checks failed.")

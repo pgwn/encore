@@ -3,15 +3,16 @@ cleaner streaming-subtitle look, renamed. Run with the fontTools venv."""
 import sys, os
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
+from letters import redraw
 
 SRC = sys.argv[1]   # folder with Inter.ttf, Inter-Italic.ttf
 OUT = sys.argv[2]
-REGULAR_WGHT, BOLD_WGHT = 680, 880   # a heavy regular, the way streaming captions are set
+REGULAR_WGHT, BOLD_WGHT = 640, 860   # a heavy regular, the way streaming captions are set: stems as
+                    # thick for their height as Netflix Sans Medium's and Black's
 OPSZ = 20           # between Inter's text and display cuts: open, even spacing
 TRACK = 0.0         # em added to each side of every glyph
 LINE = 1.33         # em: ascent + descent. libass sizes text by this (the Windows
                     # metrics), and Inter's own 1.43 drew it too small
-T_CUT = 0.55        # how far the left top of "t" drops, in stem widths
 
 STYLES = [  # file, style name, italic?, weight value, weight class
     ("Inter.ttf", "Regular", False, REGULAR_WGHT, 400),
@@ -19,40 +20,6 @@ STYLES = [  # file, style name, italic?, weight value, weight class
     ("Inter-Italic.ttf", "Italic", True, REGULAR_WGHT, 400),
     ("Inter-Italic.ttf", "Bold Italic", True, BOLD_WGHT, 700),
 ]
-
-def cut_t(font, name):
-    """Slants the top of the stem: the leftmost of the two highest points drops."""
-    glyf = font["glyf"]
-    if name not in glyf.glyphs: return
-    g = glyf[name]
-    if g.isComposite() or g.numberOfContours <= 0: return
-    coords = g.coordinates
-    top = max(y for _, y in coords)
-    tops = [i for i, (x, y) in enumerate(coords) if abs(y - top) < 2]
-    if len(tops) != 2: return
-    a, b = sorted(tops, key=lambda i: coords[i][0])
-    stem = coords[b][0] - coords[a][0]
-    x, y = coords[a]
-    coords[a] = (x, y - stem * T_CUT)
-
-def use_compact_f(font, upright=None):
-    """The compact f (shorter, simpler hook) everywhere, including the form used before i.
-    Italics get the upright one slanted to the italic angle, in place of Inter's cursive
-    f with a tail below the baseline."""
-    import copy, math
-    glyf, hmtx = font["glyf"], font["hmtx"]
-    source = upright or font
-    slant = math.tan(math.radians(-font["post"].italicAngle)) if upright else 0
-    for plain, compact in (("f", "f.1"), ("f.i", "f.i.1")):
-        if plain not in glyf.glyphs or compact not in source["glyf"].glyphs: continue
-        g = copy.deepcopy(source["glyf"][compact])
-        if slant and not g.isComposite() and g.numberOfContours > 0:
-            g.coordinates = type(g.coordinates)([(x + y * slant, y) for x, y in g.coordinates])
-        g.recalcBounds(glyf)
-        glyf[plain] = g
-        # A little room on the right, so the hook clears a following l, k, h or b.
-        room = 110 if upright else 60
-        hmtx[plain] = (source["hmtx"][compact][0] + room, g.xMin)
 
 def track(font, amount):
     upm = font["head"].unitsPerEm
@@ -119,8 +86,7 @@ for file, style, italic, wght, wclass in STYLES:
     if italic:
         upright = instancer.instantiateVariableFont(TTFont(os.path.join(SRC, "Inter.ttf")),
                                                     {"wght": wght, "opsz": OPSZ}, updateFontNames=False)
-    use_compact_f(f, upright)
-    cut_t(f, "t")
+    redraw(f, upright)
     if TRACK: track(f, TRACK)
     set_line(f, LINE)
     rename(f, style, italic, wclass)

@@ -7,7 +7,7 @@ extension PlayerView {
     @ViewBuilder
     func overlays(_ p: MPVController) -> some View {
         // Until the first frame: the loading screen's artwork, not a spinner on black.
-        if !started, p.problem == nil {
+        if startCoverShows {
             PlayerStartCover(meta: request.meta, video: request.video, eyebrow: startEyebrow, bottomInset: controlsHeight)
                 .transition(.opacity)
         }
@@ -169,6 +169,10 @@ extension PlayerView {
         }
     }
 
+    /// The loading screen's artwork is up. It has the logo and episode on it, so the top bar
+    /// leaves them out until playback starts.
+    var startCoverShows: Bool { !started && player?.problem == nil }
+
     @ViewBuilder
     var topBar: some View {
         if inWindow {
@@ -192,6 +196,7 @@ extension PlayerView {
                         }
                         .padding(.leading, 8)
                         .shadow(color: .black.opacity(0.5), radius: 6)
+                        .opacity(startCoverShows ? 0 : 1)
                     }
                     .scaleEffect(controlScale, anchor: .topLeading)
                     Spacer()
@@ -215,6 +220,7 @@ extension PlayerView {
                         subtitleLine(opacity: 0.7)
                     }
                     .shadow(color: .black.opacity(0.5), radius: 6)
+                    .opacity(startCoverShows ? 0 : 1)
                 }
                 .scaleEffect(controlScale, anchor: .topLeading)
                 Spacer()

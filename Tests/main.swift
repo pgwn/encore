@@ -814,6 +814,30 @@ section("DiskStore") {
     }
 }
 
+section("Title logos in the player") {
+    /// A picture with one filled box, on nothing.
+    func logo(_ w: Int, _ h: Int, box: CGRect, _ r: Double, _ g: Double, _ b: Double) -> CGImage {
+        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
+        c.fillEllipse(in: box)
+        return c.makeImage()!
+    }
+    let margins = CGRect(x: 20, y: 10, width: 100, height: 40)
+    let white = TitleLogo.usable(logo(200, 100, box: margins, 1, 1, 1))
+    expect(white.map { abs($0.width - 100) <= 2 && abs($0.height - 40) <= 2 } == true, "a white logo loses its empty margins")
+    expect(TitleLogo.usable(logo(200, 100, box: margins, 0.9, 0.04, 0.08)) != nil, "a red logo is readable")
+    expect(TitleLogo.usable(logo(200, 100, box: margins, 0.05, 0.05, 0.05)) == nil, "a black logo: the name instead")
+    expect(TitleLogo.usable(logo(200, 100, box: margins, 0, 0, 0.5)) == nil, "a navy logo: the name instead")
+    expect(TitleLogo.usable(logo(200, 100, box: CGRect(x: -400, y: -400, width: 1000, height: 1000), 1, 1, 1)) == nil, "a solid picture: the name instead")
+    expect(TitleLogo.usable(logo(200, 100, box: .zero, 1, 1, 1)) == nil, "an empty picture: the name instead")
+    for (w, h) in [(900, 60), (900, 240), (500, 500), (200, 900)] {
+        let size = TitleLogo.size(width: w, height: h)
+        expect(size.width <= 300.01 && size.height <= 72.01, "\(w)x\(h) fits the box")
+        expect(abs(size.width / size.height - Double(w) / Double(h)) < 0.01, "\(w)x\(h) keeps its shape")
+    }
+}
+
 section("Preferred languages") {
     typealias L = PreferredLanguages
     expectEqual(L.names(in: "en,eng").count, 1, "two codes, one language")

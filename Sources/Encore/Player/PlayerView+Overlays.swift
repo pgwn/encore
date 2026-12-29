@@ -172,7 +172,7 @@ extension PlayerView {
     @ViewBuilder
     var topBar: some View {
         if inWindow {
-            // "✕ Close" under the traffic lights, the show's name and episode below it,
+            // "✕ Close" under the traffic lights, the show's logo (or name) and episode below it,
             // and the info button on the right.
             ZStack(alignment: .top) {
                 HStack(alignment: .top) {
@@ -187,7 +187,7 @@ extension PlayerView {
                         }
                         .buttonStyle(.plain)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(request.title).font(.system(size: 22, weight: .bold))
+                            PlayerTitle(name: request.title, logo: request.meta.logo, nameSize: 22)
                             subtitleLine(opacity: 0.75)
                         }
                         .padding(.leading, 8)
@@ -211,9 +211,10 @@ extension PlayerView {
                 HStack(alignment: .center, spacing: 16) {
                     circleButton("chevron.left", help: "Close") { close() }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(request.title).font(.system(size: 20, weight: .bold))
+                        PlayerTitle(name: request.title, logo: request.meta.logo, nameSize: 20)
                         subtitleLine(opacity: 0.7)
                     }
+                    .shadow(color: .black.opacity(0.5), radius: 6)
                 }
                 .scaleEffect(controlScale, anchor: .topLeading)
                 Spacer()

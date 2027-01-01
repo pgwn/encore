@@ -87,7 +87,7 @@ struct PlayerView: View {
     @State var markedWatched = false
     @State var skipPromptFresh = false
     @State var skipPromptTask: Task<Void, Never>?
-    /// "4K", "Dolby Vision", "BluRay", "5.1"…, shown beside the year/episode under the title.
+    /// "4K", "Dolby Vision", "5.1"…, shown beside the year/episode under the title.
     @State var qualityTags: [String] = []
     @State var seekFlashTask: Task<Void, Never>?
     @State var showInfo = false

@@ -262,8 +262,7 @@ extension PlayerView {
 
     func refreshQualityTags(_ p: MPVController) {
         guard p.fileLoaded else { return }
-        var tags = p.qualityTags()
-        if let source = stream.sourceTag { tags.insert(source, at: min(tags.count, tags.firstIndex(where: { ["Atmos", "5.1", "7.1"].contains($0) }) ?? tags.count)) }
+        let tags = p.qualityTags()
         if tags != qualityTags { qualityTags = tags }
     }
 
